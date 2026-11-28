@@ -1,0 +1,20 @@
+{
+  "name": "smug-chad",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Private, fully on-device Smug Chad face filter PWA",
+  "scripts": {
+    "prepare-assets": "node scripts/copy-assets.mjs",
+    "dev": "vite --host",
+    "build": "node scripts/copy-assets.mjs && vite build",
+    "preview": "vite preview --host"
+  },
+  "dependencies": {
+    "@mediapipe/face_mesh": "^0.4.1633559619"
+  },
+  "devDependencies": {
+    "vite": "^8.4.0",
+    "vite-plugin-pwa": "^2.0.0"
+  }
+}

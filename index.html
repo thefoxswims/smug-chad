@@ -1,0 +1,90 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no" />
+  <meta name="theme-color" content="#0b0b0e" />
+  <meta name="description" content="Private, on-device Smug Chad face filter." />
+  <!--CSP-->
+  <link rel="icon" href="icons/icon-192.png" />
+  <link rel="apple-touch-icon" href="icons/apple-touch-icon.png" />
+  <title>Smug Chad</title>
+</head>
+<body>
+  <div id="app" data-mode="camera">
+    <canvas id="stage"></canvas>
+    <video id="cam" playsinline muted></video>
+    <div id="hint" hidden>No face found — point the camera at a face</div>
+    <div id="flash"></div>
+
+    <header id="top">
+      <button id="btn-gallery" class="chip" aria-label="Saved photos"><span id="gallery-thumb"></span></button>
+      <span class="title">SMUG CHAD</span>
+      <button id="btn-tune" class="chip" aria-label="Adjust effect">
+        <svg viewBox="0 0 24 24"><path d="M4 7h10M18 7h2M4 17h2M10 17h10" /><circle cx="16" cy="7" r="2" /><circle cx="8" cy="17" r="2" /></svg>
+      </button>
+    </header>
+
+    <section id="panel" hidden>
+      <div id="sliders"></div>
+      <button id="btn-reset" class="text-btn">Reset to default</button>
+    </section>
+
+    <footer id="bar">
+      <div class="cam-only bar-row">
+        <button id="btn-import" class="round" aria-label="Choose a photo">
+          <svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="3" /><circle cx="9" cy="10" r="1.6" /><path d="M4 18l5-5 4 4 3-3 4 4" /></svg>
+        </button>
+        <button id="btn-shutter" class="shutter" aria-label="Take photo"><span></span></button>
+        <button id="btn-flip" class="round" aria-label="Switch camera">
+          <svg viewBox="0 0 24 24"><path d="M4 8V6a2 2 0 0 1 2-2h3M20 16v2a2 2 0 0 1-2 2h-3M9 4l-2 2 2 2M15 20l2-2-2-2" /><path d="M8 12a4 4 0 0 1 8 0 4 4 0 0 1-8 0z" /></svg>
+        </button>
+      </div>
+      <div class="photo-only bar-row">
+        <button id="btn-back" class="round" aria-label="Back to camera">
+          <svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7" /></svg>
+        </button>
+        <button id="btn-save" class="pill">Save</button>
+        <button id="btn-share" class="round" aria-label="Share">
+          <svg viewBox="0 0 24 24"><path d="M12 15V4M8 8l4-4 4 4M5 12v6a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-6" /></svg>
+        </button>
+      </div>
+    </footer>
+
+    <input id="file" type="file" accept="image/*" hidden />
+    <div id="toast" hidden></div>
+
+    <section id="gallery" hidden>
+      <div class="sheet-head">
+        <button id="gallery-close" class="chip" aria-label="Close"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18" /></svg></button>
+        <span class="title">SAVED ON THIS PHONE</span>
+        <span class="chip ghost"></span>
+      </div>
+      <div id="grid"></div>
+      <p id="empty" hidden>Nothing saved yet.<br />Photos you save stay on this device only.</p>
+    </section>
+
+    <section id="viewer" hidden>
+      <img id="viewer-img" alt="Saved photo" />
+      <div class="viewer-bar">
+        <button id="v-close" class="round" aria-label="Close"><svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7" /></svg></button>
+        <button id="v-share" class="round" aria-label="Share"><svg viewBox="0 0 24 24"><path d="M12 15V4M8 8l4-4 4 4M5 12v6a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-6" /></svg></button>
+        <button id="v-download" class="round" aria-label="Download"><svg viewBox="0 0 24 24"><path d="M12 4v11M8 11l4 4 4-4M5 19h14" /></svg></button>
+        <button id="v-delete" class="round danger" aria-label="Delete"><svg viewBox="0 0 24 24"><path d="M5 7h14M10 7V5h4v2M7 7l1 12h8l1-12" /></svg></button>
+      </div>
+    </section>
+
+    <section id="splash">
+      <div class="splash-card">
+        <img src="icons/icon-192.png" alt="" width="96" height="96" />
+        <h1>Smug Chad</h1>
+        <p>A live face filter that runs entirely on your phone.<br />No accounts, no uploads, no servers — your photos never leave this device.</p>
+        <button id="btn-start" class="pill big" disabled>Loading face model…</button>
+        <button id="btn-splash-import" class="text-btn">or choose a photo instead</button>
+        <p id="splash-error" class="error" hidden></p>
+      </div>
+    </section>
+  </div>
+  <script type="module" src="/src/main.js"></script>
+</body>
+</html>
