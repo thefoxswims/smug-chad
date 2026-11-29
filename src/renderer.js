@@ -35,16 +35,22 @@ void main() {
   if (uSmooth > 0.001) {
     vec3 acc = c;
     float wsum = 1.0;
-    for (int i = 0; i < 8; i++) {
-      float a = float(i) * 0.785398;
-      vec2 o = vec2(cos(a), sin(a)) * uTexel * 2.2;
-      vec3 t = texture(uTex, vTex + o).rgb;
-      vec3 df = t - c;
-      float w = exp(-dot(df, df) / 0.012);
-      acc += t * w;
-      wsum += w;
+    for (int ring = 0; ring < 2; ring++) {
+      float rad = ring == 0 ? 2.2 : 4.6;
+      for (int i = 0; i < 8; i++) {
+        float a = float(i) * 0.785398 + float(ring) * 0.39;
+        vec2 o = vec2(cos(a), sin(a)) * uTexel * rad;
+        vec3 t = texture(uTex, vTex + o).rgb;
+        vec3 df = t - c;
+        float w = exp(-dot(df, df) / 0.015);
+        acc += t * w;
+        wsum += w;
+      }
     }
     c = mix(c, acc / wsum, clamp(uSmooth, 0.0, 1.0));
+    // calmer, warmer skin: ease off blotchy redness
+    float l = dot(c, vec3(0.299, 0.587, 0.114));
+    c = mix(c, vec3(l) + (c - vec3(l)) * vec3(0.86, 1.0, 1.0), 0.7 * uSmooth);
   }
   outColor = vec4(c, vAlpha);
 }`;
@@ -82,13 +88,13 @@ void main() {
       float h = clamp(dot(pa, ba) / max(dot(ba, ba), 1e-4), 0.0, 1.0);
       float dist = length(pa - ba * h);
       float r = th * mix(RJ[j], RJ[j + 1], h);
-      brow = max(brow, 1.0 - smoothstep(r * 0.55, r, dist));
+      brow = max(brow, 1.0 - smoothstep(r * 0.25, r, dist));
     }
   }
   if (brow <= 0.001) discard;
   float n = fract(sin(dot(floor(vOut * 0.7), vec2(12.9898, 78.233))) * 43758.5453);
-  vec3 col = vec3(0.075, 0.045, 0.030) * (0.75 + 0.6 * n);
-  outColor = vec4(col, brow * 0.9);
+  vec3 col = vec3(0.13, 0.075, 0.045) * (0.7 + 0.6 * n);
+  outColor = vec4(col, brow * 0.8);
 }`;
 
 function compile(gl, type, src) {

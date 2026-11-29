@@ -32,7 +32,7 @@ const LM = {
   mouthL: 61, mouthR: 291,
 };
 // Jaw outline from the ear down to the chin (left = image-left, right = image-right).
-const JAW_L = [234, 93, 132, 58, 172, 136, 150, 149, 176, 148, 152];
+const JAW_L = [234, 93, 132, 58, 172, 136, 150, 149, 176, 148, 152];  // used for the soft edge
 const JAW_R = [454, 323, 361, 288, 397, 365, 379, 378, 400, 377, 152];
 
 // Lower jaw outline vertices fade out so the new chin blends into the neck instead of ending in a hard cut.
@@ -91,43 +91,34 @@ export function computeFace(lm, W, H, p, mirror) {
     const uv = toUV(px);
     U[i] = uv[0]; V[i] = uv[1];
   }
-  const vNose = V[LM.noseBase], vChin = V[LM.chin];
+  const vChin = V[LM.chin];
 
-  // ---- how wide the jaw outline is, per side, as a function of height ------------
+  // Measured from a real before/after of the lens (units of s, relative to the eye line):
+  //   * the mouth stays put; only the chin/jaw below it grows: chin ~0.25 s lower
+  //   * the lower face keeps cheek width all the way down to broad jaw corners, then a wide, flat chin
+  const vMouth = V[LM.mouth];
+  const E = 0.28 * Gc;            // how far the chin drops (units of s)
+  const J = 1.0 * Gj;             // 0 = natural jaw, 1 = full box jaw
+  const t = (v) => Math.min(1, Math.max(0, (v - vMouth - 0.08) / (vChin - vMouth - 0.08)));   // starts just below the lips
+  const drop = (v) => E * smoothstep(0, 1, t(v));
+
+  // jaw outline width per side as a function of height (from the ear down to the chin)
   const sideProfile = (idx) => {
     const pts = idx.map((i) => [V[i], Math.abs(U[i])]).sort((m, n) => m[0] - n[0]);
     return { vs: pts.map((q) => q[0]), ws: pts.map((q) => q[1]) };
   };
   const profL = sideProfile(JAW_L), profR = sideProfile(JAW_R);
-  const targetL = Math.abs(U[JAW_L[0]]) * 1.15, targetR = Math.abs(U[JAW_R[0]]) * 1.15; // a bit wider than at the ears (cheekbone width)
-
-  const E = 0.42 * Gc;            // how far the chin drops (units of s)
-  const J = 1.0 * Gj;             // 0 = natural jaw, 1 = outline as wide as the cheeks all the way down
-  const narrow = 0.38 * Gs;       // mouth narrowing
-  const full = 0.12 * Gs;         // fuller, pouty lips
-
+  const earL = Math.abs(U[JAW_L[0]]) * 1.12, earR = Math.abs(U[JAW_R[0]]) * 1.12;
   const widen = (u, v) => {
-    const prof = u < 0 ? profL : profR;
-    // outline width we aim for: as wide as the cheeks, tapering a little towards the chin (angled jaw corners)
-    const target = (u < 0 ? targetL : targetR) * (1 - 0.28 * smoothstep(vNose + 0.35, vChin, v));
+    const prof = u < 0 ? profL : profR, ear = u < 0 ? earL : earR;
+    const target = ear * (1 - 0.42 * Math.pow(t(v), 1.5));          // wide jaw corners, flat wide chin
     const ratio = Math.min(3.2, Math.max(1, target / Math.max(0.05, interp(prof.vs, prof.ws, v))));
-    const f = 1 + J * smoothstep(vNose + 0.05, vNose + 0.50, v) * (ratio - 1);
-    return u * f;
+    return u * (1 + J * smoothstep(0, 0.35, t(v)) * (ratio - 1));
   };
-  const drop = (v) => E * Math.min(1, Math.max(0, (v - vNose) / (vChin - vNose)));   // linear, so the chin keeps its curve
 
-  // Steps 1-2: long chin + boxy jaw (forward map of every landmark).
+  // Long chin + boxy jaw: forward map of every landmark.
   const Uo = new Float32Array(N_POINTS), Vo = new Float32Array(N_POINTS);
   for (let i = 0; i < N_POINTS; i++) { Uo[i] = widen(U[i], V[i]); Vo[i] = V[i] + drop(V[i]); }
-
-  // Step 3: small, pursed mouth (squeeze towards the new mouth centre, make the lips fuller).
-  const Mu = Uo[LM.mouth], Mv = Vo[LM.mouth];
-  for (let i = 0; i < N_POINTS; i++) {
-    const du = Uo[i] - Mu, dv = Vo[i] - Mv;
-    const g = Math.exp(-0.5 * ((du / 0.50) ** 2 + (dv / 0.20) ** 2));
-    Uo[i] = Mu + du * (1 - narrow * g);
-    Vo[i] = Mv + dv * (1 + full * g);
-  }
 
   // To pixels.
   const pos = new Float32Array(N_POINTS * 2);
@@ -136,17 +127,21 @@ export function computeFace(lm, W, H, p, mirror) {
     pos[i * 2] = q[0]; pos[i * 2 + 1] = q[1];
   }
 
-  // Step 4: local nudges — squinting lids, smirk, and slightly smaller eyes (Gaussian pushes).
+  // Local nudges: squinting lids, smirk (image-right corner up), and the real brows pulled in and down.
   const dir = (du, dv) => [(du * ex[0] + dv * ey[0]) * s, (du * ex[1] + dv * ey[1]) * s];
   const nudges = [];                                  // [centre px, displacement px, radius px]
   const push = (centre, du, dv, r) => nudges.push([centre, dir(du, dv), r * s]);
-  push(P(LM.upperLidL), 0, 0.055 * Ge, 0.11);
-  push(P(LM.upperLidR), 0, 0.055 * Ge, 0.11);
-  push(P(LM.lowerLidL), 0, -0.020 * Ge, 0.10);
-  push(P(LM.lowerLidR), 0, -0.020 * Ge, 0.10);
+  push(P(LM.upperLidL), 0, 0.045 * Ge, 0.11);
+  push(P(LM.upperLidR), 0, 0.045 * Ge, 0.11);
+  push(P(LM.lowerLidL), 0, -0.015 * Ge, 0.10);
+  push(P(LM.lowerLidR), 0, -0.015 * Ge, 0.10);
   const at = (i) => [pos[i * 2], pos[i * 2 + 1]];
-  push(at(LM.mouthL), 0.03 * Gs, -0.015 * Gs, 0.14);
-  push(at(LM.mouthR), -0.03 * Gs, -0.050 * Gs, 0.14);
+  push(at(LM.mouthL), 0.02 * Gs, -0.05 * Gs - 0.02 * Gs * A, 0.15);
+  push(at(LM.mouthR), -0.02 * Gs, -0.05 * Gs - 0.10 * Gs * A, 0.15);
+  push(P(107), 0.14 * Ge, 0.10 * Ge, 0.15);           // brow inner ends towards the nose bridge, lower
+  push(P(336), -0.14 * Ge, 0.10 * Ge, 0.15);
+  push(P(105), 0, 0.03 * Ge, 0.18);
+  push(P(334), 0, 0.03 * Ge, 0.18);
   for (let i = 0; i < N_POINTS; i++) {
     let x = pos[i * 2], y = pos[i * 2 + 1];
     for (const [c, d, r] of nudges) {
@@ -158,7 +153,7 @@ export function computeFace(lm, W, H, p, mirror) {
   // Eyes a touch smaller: shrink towards each eye centre.
   const eyeC = (inner, outer) => [(P(inner)[0] + P(outer)[0]) / 2, (P(inner)[1] + P(outer)[1]) / 2];
   for (const c of [eyeC(LM.eyeInnerL, LM.eyeOuterL), eyeC(LM.eyeInnerR, LM.eyeOuterR)]) {
-    const r = 0.22 * s, k = 0.10 * Ge;
+    const r = 0.22 * s, k = 0.07 * Ge;
     for (let i = 0; i < N_POINTS; i++) {
       const x = pos[i * 2], y = pos[i * 2 + 1];
       const g = Math.exp(-((x - c[0]) ** 2 + (y - c[1]) ** 2) / (2 * r * r));
@@ -167,25 +162,17 @@ export function computeFace(lm, W, H, p, mirror) {
     }
   }
 
-  // ---- painted brows: dark, sharply arched, a little above the squinted lids ------
-  const liftL = -0.08 * A * Ge, liftR = 0.05 * A * Ge;
+  // ---- painted brows: dark, sharply arched, inner ends close to the nose bridge ---------
+  // Shape measured from the real lens: [|u|, v] from inner end to outer end (face frame, units of s).
+  const SHAPE = [[0.06, -0.10], [0.18, -0.15], [0.38, -0.245], [0.50, -0.215], [0.63, -0.15]];
+  const liftR = -0.045 * A, liftL = 0.02 * A;         // arch/lift the image-right brow, drop the other
   const brow = new Float32Array(8 * 4);
-  const buildBrow = (innerI, outerI, lidI, lift, off) => {
-    const ia = toUV(P(innerI)), ib = toUV(P(outerI)), t = toUV(P(lidI));
-    const vLid = t[1] + 0.055 * Ge;
-    const ext = Math.sign(ib[0] - ia[0]);
-    const along = (f) => ia[0] + (ib[0] - ia[0]) * f;
-    const pts = [
-      [ia[0] - ext * 0.02, vLid - 0.115],
-      [along(0.25), vLid - 0.165],
-      [along(0.52), vLid - 0.235],
-      [along(0.80), vLid - 0.225],
-      [ib[0] + ext * 0.04, vLid - 0.120],
-    ].map(([u, v]) => fromUV(u, v + lift));
+  const buildBrow = (side, lift, off) => {
+    const pts = SHAPE.map(([u, v]) => fromUV(side * u, v + lift));
     for (let j = 0; j < 4; j++) brow.set([pts[j][0], pts[j][1], pts[j + 1][0], pts[j + 1][1]], off + j * 4);
   };
-  buildBrow(LM.eyeInnerL, LM.eyeOuterL, LM.upperLidL, liftL * 0.8, 0);
-  buildBrow(LM.eyeInnerR, LM.eyeOuterR, LM.upperLidR, liftR * 0.8, 16);
+  buildBrow(-1, liftL, 0);
+  buildBrow(1, liftR, 16);
 
-  return { pos, src, brow, browW: 0.036 * s * p.brows };
+  return { pos, src, brow, browW: 0.046 * s * p.brows };
 }
