@@ -1,15 +1,15 @@
 import { defineConfig } from 'vite';
 import { VitePWA } from 'vite-plugin-pwa';
 
-// Strict CSP in production: the app may only talk to its own origin (to load its own
-// files). No third-party hosts are allowed at all, so photos cannot be sent anywhere.
+// Strict Content-Security-Policy for production builds: the page may only load files from its own
+// origin and may not connect anywhere else, so a photo has no way to leave the device.
 const CSP = [
   "default-src 'self'",
-  "script-src 'self' 'wasm-unsafe-eval' 'unsafe-eval'",
+  "script-src 'self' 'wasm-unsafe-eval'",
   "style-src 'self' 'unsafe-inline'",
   "img-src 'self' blob: data:",
-  "media-src 'self' blob:",
-  "connect-src 'self' blob: data:",
+  "media-src 'self' blob: mediastream:",
+  "connect-src 'self'",
   "worker-src 'self' blob:",
   "object-src 'none'",
   "base-uri 'self'",
@@ -18,7 +18,7 @@ const CSP = [
 
 export default defineConfig({
   base: './',
-  build: { target: 'es2020' },
+  build: { target: 'es2020', chunkSizeWarningLimit: 800 },
   plugins: [
     {
       name: 'inject-csp',
@@ -31,10 +31,11 @@ export default defineConfig({
       manifest: {
         name: 'Smug Chad',
         short_name: 'Smug Chad',
-        description: 'Private, on-device Smug Chad face filter.',
-        theme_color: '#0b0b0e',
-        background_color: '#0b0b0e',
+        description: 'Tough-guy face filter that runs entirely on your phone.',
+        theme_color: '#0c0c10',
+        background_color: '#0c0c10',
         display: 'standalone',
+        orientation: 'portrait',
         start_url: './',
         scope: './',
         icons: [
@@ -44,9 +45,17 @@ export default defineConfig({
         ],
       },
       workbox: {
-        globPatterns: ['**/*.{js,css,html,png,svg,wasm,data,binarypb,webmanifest}'],
-        maximumFileSizeToCacheInBytes: 20 * 1024 * 1024,
+        // App shell is precached; the big face-model files are cached the first time they load.
+        globPatterns: ['**/*.{js,css,html,png,svg,webmanifest}'],
+        globIgnores: ['mediapipe/**'],
         navigateFallback: 'index.html',
+        runtimeCaching: [
+          {
+            urlPattern: ({ url }) => /\/(mediapipe|models)\//.test(url.pathname),
+            handler: 'CacheFirst',
+            options: { cacheName: 'face-model', expiration: { maxEntries: 10 } },
+          },
+        ],
       },
     }),
   ],

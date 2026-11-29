@@ -1,33 +1,34 @@
-// Local-only photo storage (IndexedDB). Nothing ever leaves the device.
-const DB = 'smug-chad';
-const STORE = 'photos';
+// Saved photos live in this browser's IndexedDB, on the phone only.
+const DB = 'smug-chad', STORE = 'photos';
 
 function open() {
   return new Promise((resolve, reject) => {
     const req = indexedDB.open(DB, 1);
-    req.onupgradeneeded = () => req.result.createObjectStore(STORE, { keyPath: 'id', autoIncrement: true });
+    req.onupgradeneeded = () => {
+      if (!req.result.objectStoreNames.contains(STORE)) req.result.createObjectStore(STORE, { keyPath: 'id', autoIncrement: true });
+    };
     req.onsuccess = () => resolve(req.result);
     req.onerror = () => reject(req.error);
   });
 }
 
-async function tx(mode, fn) {
+async function run(mode, fn) {
   const db = await open();
   return new Promise((resolve, reject) => {
-    const t = db.transaction(STORE, mode);
-    const res = fn(t.objectStore(STORE));
-    t.oncomplete = () => { db.close(); resolve(res.result); };
-    t.onerror = () => { db.close(); reject(t.error); };
+    const tx = db.transaction(STORE, mode);
+    const req = fn(tx.objectStore(STORE));
+    tx.oncomplete = () => { db.close(); resolve(req.result); };
+    tx.onerror = tx.onabort = () => { db.close(); reject(tx.error); };
   });
 }
 
-export const addPhoto = (blob, thumb) => tx('readwrite', (s) => s.add({ blob, thumb, created: Date.now() }));
-export const getPhoto = (id) => tx('readonly', (s) => s.get(id));
-export const deletePhoto = (id) => tx('readwrite', (s) => s.delete(id));
-export const listPhotos = async () => (await tx('readonly', (s) => s.getAll())).sort((a, b) => b.created - a.created);
+export const addPhoto = (blob, thumb) => run('readwrite', (s) => s.add({ blob, thumb, created: Date.now() }));
+export const getPhoto = (id) => run('readonly', (s) => s.get(id));
+export const deletePhoto = (id) => run('readwrite', (s) => s.delete(id));
+export const listPhotos = async () => (await run('readonly', (s) => s.getAll())).sort((a, b) => b.created - a.created);
 
 export async function requestPersistence() {
-  try { if (navigator.storage?.persist) await navigator.storage.persist(); } catch (_) { /* ignore */ }
+  try { await navigator.storage?.persist?.(); } catch { /* not supported */ }
 }
 
 export function makeThumb(canvas, size = 320) {
