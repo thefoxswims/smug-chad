@@ -1,0 +1,100 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <meta name="theme-color" content="#0c0c10" />
+  <meta name="description" content="Tough-guy face filter that runs entirely on your phone." />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:; media-src 'self' blob: mediastream:; connect-src 'self'; worker-src 'self' blob:; object-src 'none'; base-uri 'self'; form-action 'none'">
+  <link rel="icon" href="icons/icon-192.png" />
+  <link rel="apple-touch-icon" href="icons/apple-touch-icon.png" />
+  <title>Smug Chad</title>
+  <script type="module" crossorigin src="./assets/index-_y2clDkH.js"></script>
+  <link rel="stylesheet" crossorigin href="./assets/index-DMMHtjEA.css">
+<link rel="manifest" href="./manifest.webmanifest"></head>
+<body>
+  <main id="app" data-mode="none">
+    <canvas id="stage" aria-label="Filtered image"></canvas>
+    <video id="cam" playsinline muted></video>
+    <p id="hint" hidden>No face found</p>
+    <div id="flash"></div>
+    <p id="compare-tag" hidden>Original</p>
+
+    <header class="top">
+      <button id="btn-gallery" class="chip" aria-label="Saved photos"><span id="gallery-thumb"></span></button>
+      <span class="title">SMUG CHAD</span>
+      <button id="btn-tune" class="chip" aria-label="Adjust effect" aria-expanded="false">
+        <svg viewBox="0 0 24 24"><path d="M4 7h9M17 7h3M4 17h3M11 17h9" /><circle cx="15" cy="7" r="2" /><circle cx="9" cy="17" r="2" /></svg>
+      </button>
+    </header>
+
+    <section id="panel" hidden>
+      <div id="presets" class="seg"></div>
+      <div id="sliders"></div>
+      <div class="panel-row">
+        <span>Smirk side</span>
+        <div class="seg small" id="side">
+          <button data-side="-1">Left</button><button data-side="1">Right</button>
+        </div>
+      </div>
+      <div class="panel-row end"><button id="btn-reset" class="text-btn">Reset</button></div>
+    </section>
+
+    <footer class="bar">
+      <div class="row cam-only">
+        <button id="btn-import" class="round" aria-label="Choose a photo">
+          <svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="3" /><circle cx="9" cy="10" r="1.6" /><path d="M4 18l5-5 4 4 3-3 4 4" /></svg>
+        </button>
+        <button id="btn-shutter" class="shutter" aria-label="Take photo"><span></span></button>
+        <button id="btn-flip" class="round" aria-label="Switch camera">
+          <svg viewBox="0 0 24 24"><path d="M4 8V6a2 2 0 0 1 2-2h3M20 16v2a2 2 0 0 1-2 2h-3M9 4 7 6l2 2M15 20l2-2-2-2" /><circle cx="12" cy="12" r="3.5" /></svg>
+        </button>
+      </div>
+      <div class="row photo-only">
+        <button id="btn-back" class="round" aria-label="Back">
+          <svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7" /></svg>
+        </button>
+        <button id="btn-save" class="pill">Save</button>
+        <button id="btn-share" class="round" aria-label="Share or download">
+          <svg viewBox="0 0 24 24"><path d="M12 15V4M8 8l4-4 4 4M5 12v6a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-6" /></svg>
+        </button>
+      </div>
+      <p class="tip">Press and hold the picture to see the original</p>
+    </footer>
+
+    <input id="file" type="file" accept="image/*" hidden />
+    <div id="toast" role="status" hidden></div>
+
+    <section id="gallery" class="sheet" hidden>
+      <div class="sheet-head">
+        <button id="gallery-close" class="chip" aria-label="Close"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18" /></svg></button>
+        <span class="title">SAVED ON THIS PHONE</span>
+        <span class="chip ghost"></span>
+      </div>
+      <div id="grid"></div>
+      <p id="empty" hidden>Nothing saved yet.<br />Photos you save stay on this device.</p>
+    </section>
+
+    <section id="viewer" class="sheet" hidden>
+      <img id="viewer-img" alt="Saved photo" />
+      <div class="row viewer-bar">
+        <button id="v-close" class="round" aria-label="Back"><svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7" /></svg></button>
+        <button id="v-share" class="round" aria-label="Share"><svg viewBox="0 0 24 24"><path d="M12 15V4M8 8l4-4 4 4M5 12v6a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-6" /></svg></button>
+        <button id="v-download" class="round" aria-label="Download"><svg viewBox="0 0 24 24"><path d="M12 4v11M8 11l4 4 4-4M5 19h14" /></svg></button>
+        <button id="v-delete" class="round danger" aria-label="Delete"><svg viewBox="0 0 24 24"><path d="M5 7h14M10 7V5h4v2M7 7l1 12h8l1-12" /></svg></button>
+      </div>
+    </section>
+
+    <section id="splash">
+      <div class="card">
+        <img src="icons/icon-192.png" alt="" width="88" height="88" />
+        <h1>Smug Chad</h1>
+        <p>The tough-guy face filter: square jaw, huge chin, arched brows and a smirk.<br />It runs entirely on this phone. Nothing is uploaded, ever.</p>
+        <button id="btn-start" class="pill big" disabled>Loading face model…</button>
+        <button id="btn-splash-import" class="pill big ghost" disabled>Choose a photo</button>
+        <p id="splash-error" class="error" hidden></p>
+      </div>
+    </section>
+  </main>
+</body>
+</html>
