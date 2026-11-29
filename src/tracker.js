@@ -1,6 +1,6 @@
 // On-device face tracking using the MediaPipe Face Mesh runtime + model that ship
 // inside this app (public/mediapipe). Nothing is downloaded from a CDN.
-import { USED_LANDMARKS } from './handles.js';
+import { N_POINTS } from './handles.js';
 
 const BASE = import.meta.env.BASE_URL;
 
@@ -66,14 +66,14 @@ export class Tracker {
         used.add(best);
         const t = prev[best];
         out = t.lm;
-        for (const i of USED_LANDMARKS) {
+        for (let i = 0; i < N_POINTS; i++) {
           const sp = Math.hypot(lm[i].x - out[i].x, lm[i].y - out[i].y);
           const a = Math.min(0.9, 0.35 + sp * 40); // follow quickly when moving, steady when still
           out[i] = { x: out[i].x + (lm[i].x - out[i].x) * a, y: out[i].y + (lm[i].y - out[i].y) * a };
         }
       } else {
-        out = {};
-        for (const i of USED_LANDMARKS) out[i] = { x: lm[i].x, y: lm[i].y };
+        out = new Array(N_POINTS);
+        for (let i = 0; i < N_POINTS; i++) out[i] = { x: lm[i].x, y: lm[i].y };
       }
       return { lm: out, c: { x: out[1].x, y: out[1].y } };
     });

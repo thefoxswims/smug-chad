@@ -1,100 +1,38 @@
-// WebGL2 renderer: draws the image on a fine grid whose texture coordinates are
-// pulled by Gaussian "liquify" handles (inverse warp), then lightly smooths skin.
-import { K, MAX_FACES, RADII } from './handles.js';
-
-const GRID = 128;
-
-const f = (n) => (Number.isInteger(n) ? n.toFixed(1) : String(n));
+// WebGL2 renderer.
+//   pass 1: the camera image as-is
+//   pass 2: the face mesh, drawn at the warped landmark positions but textured from the original
+//           ones (so skin is stretched into the new shape), with light edge-preserving smoothing
+//   pass 3: painted brows (alpha-blended capsules)
+import { MAX_FACES, N_POINTS, FEATHER } from './handles.js';
+import { TRIS } from './mesh.js';
 
 const VERT = `#version 300 es
 precision highp float;
-in vec2 aUV;
+in vec2 aPos;      // where to draw (px)
+in vec2 aSrc;      // where to read from (px)
+in float aAlpha;   // 0 on the lower jaw outline (soft edge), 1 elsewhere
 uniform vec2 uSize;
-uniform int uFaces;
 uniform float uMirror;
-uniform vec4 uA[${K * MAX_FACES}];     // local handles: centre.xy, displacement.xy
-uniform vec4 uF[${MAX_FACES}];         // face frame: origin.xy, s, roll
-uniform vec4 uV[${MAX_FACES}];         // vNose, vChin, E (chin push), unused
-uniform vec4 uP[${MAX_FACES}];         // jaw widening, mouth narrowing, mouthU, mouthV (output frame)
-uniform vec4 uE[${MAX_FACES}];         // skin-smoothing ellipse
-const float RR[${K}] = float[${K}](${RADII.map(f).join(',')});
 out vec2 vTex;
-out float vMask;
-out vec2 vOut;
+out float vAlpha;
 void main() {
-  vec2 p = aUV * uSize;
-  vOut = p;
-  vec2 d = vec2(0.0);
-  for (int fi = 0; fi < ${MAX_FACES}; fi++) {
-    if (fi >= uFaces) break;
-    vec4 F = uF[fi];
-    float s = F.z;
-    vec2 ex = vec2(cos(F.w), sin(F.w));
-    vec2 ey = vec2(-ex.y, ex.x);
-    vec2 rel = (p - F.xy) / s;
-    float u = dot(rel, ex), v = dot(rel, ey);
-    vec4 V = uV[fi], P = uP[fi];
-    float E = V.z;
-
-    // 1) Long chin: push the lower face down, smoothly, fading out at the sides of the face.
-    float side = 1.0 - smoothstep(0.75, 1.35, abs(u));
-    float dv = E * smoothstep(V.x, V.y + E, v) * side;
-
-    // 2) Wide jaw: widen the lower face, strongest around the chin, easing off down the neck.
-    float jawBand = smoothstep(V.x + 0.2 + 0.4 * E, V.y + E - 0.1, v) * (1.0 - 0.45 * smoothstep(V.y + E + 0.3, V.y + E + 1.0, v));
-    float du = u * P.x * jawBand * (1.0 - smoothstep(0.9, 1.9, abs(u)));
-
-    // 3) Narrower mouth: squeeze horizontally about the (stretched) mouth centre.
-    float gm = exp(-(pow((u - P.z) / 0.50, 2.0) + pow((v - P.w) / 0.20, 2.0)) * 0.5);
-    du -= (u - P.z) * P.y * gm;
-    dv -= (v - P.w) * V.w * gm;     // fuller, pouty lips (sample a smaller range = magnify)
-
-    d += (du * ex + dv * ey) * s;
-
-    // 4) Local handles: lids, brows, smirk (additive), and eye shrink (scale about the eye).
-    for (int k = 0; k < ${K}; k++) {
-      vec4 h = uA[fi * ${K} + k];
-      vec2 q = p - h.xy;
-      float r = RR[k] * s;
-      float g = exp(-dot(q, q) / (2.0 * r * r));
-      if (k < 10) d += h.zw * g;
-      else d -= q * h.z * g;
-    }
-  }
-  vec2 src = p - d;
-  vTex = src / uSize;
-  float m = 0.0;
-  for (int fi = 0; fi < ${MAX_FACES}; fi++) {
-    if (fi >= uFaces) break;
-    vec4 e = uE[fi];
-    float roll = uF[fi].w;
-    float c = cos(-roll), sn = sin(-roll);
-    vec2 q = src - e.xy;
-    vec2 l = vec2(c * q.x - sn * q.y, sn * q.x + c * q.y) / e.zw;
-    m = max(m, 1.0 - smoothstep(0.7, 1.05, length(l)));
-  }
-  vMask = m;
-  gl_Position = vec4((aUV.x * 2.0 - 1.0) * uMirror, 1.0 - aUV.y * 2.0, 0.0, 1.0);
+  vTex = aSrc / uSize;
+  vAlpha = aAlpha;
+  vec2 q = aPos / uSize;
+  gl_Position = vec4((q.x * 2.0 - 1.0) * uMirror, 1.0 - q.y * 2.0, 0.0, 1.0);
 }`;
 
 const FRAG = `#version 300 es
 precision highp float;
-precision highp int;
 in vec2 vTex;
-in float vMask;
-in vec2 vOut;
+in float vAlpha;
 uniform sampler2D uTex;
 uniform vec2 uTexel;
 uniform float uSmooth;
-uniform int uFaces;
-uniform vec4 uBr[${8 * MAX_FACES}];
-uniform float uBrW[${MAX_FACES}];
 out vec4 outColor;
-const float RJ[5] = float[5](1.0, 1.0, 0.92, 0.78, 0.5);
 void main() {
   vec3 c = texture(uTex, vTex).rgb;
-  float amt = vMask * uSmooth;
-  if (amt > 0.001) {
+  if (uSmooth > 0.001) {
     vec3 acc = c;
     float wsum = 1.0;
     for (int i = 0; i < 8; i++) {
@@ -106,9 +44,32 @@ void main() {
       acc += t * w;
       wsum += w;
     }
-    c = mix(c, acc / wsum, clamp(amt, 0.0, 1.0));
+    c = mix(c, acc / wsum, clamp(uSmooth, 0.0, 1.0));
   }
-  // Painted brows (capsule segments, thick at the inner end, tapering outwards).
+  outColor = vec4(c, vAlpha);
+}`;
+
+const BROW_VERT = `#version 300 es
+precision highp float;
+in vec2 aPos;
+uniform vec2 uSize;
+uniform float uMirror;
+out vec2 vOut;
+void main() {
+  vOut = aPos * uSize;
+  gl_Position = vec4((aPos.x * 2.0 - 1.0) * uMirror, 1.0 - aPos.y * 2.0, 0.0, 1.0);
+}`;
+
+const BROW_FRAG = `#version 300 es
+precision highp float;
+precision highp int;
+in vec2 vOut;
+uniform int uFaces;
+uniform vec4 uBr[${8 * MAX_FACES}];
+uniform float uBrW[${MAX_FACES}];
+out vec4 outColor;
+const float RJ[5] = float[5](1.0, 1.0, 0.92, 0.78, 0.5);
+void main() {
   float brow = 0.0;
   for (int f = 0; f < ${MAX_FACES}; f++) {
     if (f >= uFaces) break;
@@ -124,58 +85,74 @@ void main() {
       brow = max(brow, 1.0 - smoothstep(r * 0.55, r, dist));
     }
   }
-  c = mix(c, c * 0.16 + vec3(0.032, 0.022, 0.016), brow * 0.92);
-  outColor = vec4(c, 1.0);
+  if (brow <= 0.001) discard;
+  float n = fract(sin(dot(floor(vOut * 0.7), vec2(12.9898, 78.233))) * 43758.5453);
+  vec3 col = vec3(0.075, 0.045, 0.030) * (0.75 + 0.6 * n);
+  outColor = vec4(col, brow * 0.9);
 }`;
 
 function compile(gl, type, src) {
   const s = gl.createShader(type);
   gl.shaderSource(s, src);
   gl.compileShader(s);
-  if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) {
-    throw new Error('Shader error: ' + gl.getShaderInfoLog(s));
-  }
+  if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error('Shader error: ' + gl.getShaderInfoLog(s));
   return s;
+}
+function program(gl, vs, fs) {
+  const p = gl.createProgram();
+  gl.attachShader(p, compile(gl, gl.VERTEX_SHADER, vs));
+  gl.attachShader(p, compile(gl, gl.FRAGMENT_SHADER, fs));
+  gl.bindAttribLocation(p, 0, 'aPos');
+  gl.bindAttribLocation(p, 1, 'aSrc');
+  gl.bindAttribLocation(p, 2, 'aAlpha');
+  gl.linkProgram(p);
+  if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(p));
+  return p;
 }
 
 export class Renderer {
   constructor(canvas) {
     this.canvas = canvas;
-    const gl = canvas.getContext('webgl2', { alpha: false, antialias: false, premultipliedAlpha: false });
+    const gl = canvas.getContext('webgl2', { alpha: false, antialias: true, premultipliedAlpha: false });
     if (!gl) throw new Error('WebGL2 is not supported on this device');
     this.gl = gl;
 
-    const prog = gl.createProgram();
-    gl.attachShader(prog, compile(gl, gl.VERTEX_SHADER, VERT));
-    gl.attachShader(prog, compile(gl, gl.FRAGMENT_SHADER, FRAG));
-    gl.linkProgram(prog);
-    if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(prog));
-    this.prog = prog;
-    gl.useProgram(prog);
+    this.progMesh = program(gl, VERT, FRAG);
+    this.progBrow = program(gl, BROW_VERT, BROW_FRAG);
+    const um = (n) => gl.getUniformLocation(this.progMesh, n);
+    this.um = { size: um('uSize'), mirror: um('uMirror'), tex: um('uTex'), texel: um('uTexel'), smooth: um('uSmooth') };
+    const ub = (n) => gl.getUniformLocation(this.progBrow, n);
+    this.ub = { size: ub('uSize'), mirror: ub('uMirror'), faces: ub('uFaces'), Br: ub('uBr[0]'), BrW: ub('uBrW[0]') };
 
-    // Grid geometry.
-    const verts = new Float32Array((GRID + 1) * (GRID + 1) * 2);
-    let n = 0;
-    for (let y = 0; y <= GRID; y++) for (let x = 0; x <= GRID; x++) { verts[n++] = x / GRID; verts[n++] = y / GRID; }
-    const idx = new Uint32Array(GRID * GRID * 6);
-    n = 0;
-    for (let y = 0; y < GRID; y++) for (let x = 0; x < GRID; x++) {
-      const i = y * (GRID + 1) + x;
-      idx[n++] = i; idx[n++] = i + 1; idx[n++] = i + GRID + 1;
-      idx[n++] = i + 1; idx[n++] = i + GRID + 2; idx[n++] = i + GRID + 1;
-    }
-    this.indexCount = idx.length;
+    // Dynamic vertex buffer: 4 vertices of the full-screen quad, then 468 per face. 5 floats per vertex.
     this.vao = gl.createVertexArray();
     gl.bindVertexArray(this.vao);
-    const vb = gl.createBuffer();
-    gl.bindBuffer(gl.ARRAY_BUFFER, vb);
-    gl.bufferData(gl.ARRAY_BUFFER, verts, gl.STATIC_DRAW);
-    const loc = gl.getAttribLocation(prog, 'aUV');
-    gl.enableVertexAttribArray(loc);
-    gl.vertexAttribPointer(loc, 2, gl.FLOAT, false, 0, 0);
-    const ib = gl.createBuffer();
-    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, ib);
+    this.vbo = gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.vbo);
+    gl.bufferData(gl.ARRAY_BUFFER, (4 + N_POINTS * MAX_FACES) * 20, gl.DYNAMIC_DRAW);
+    gl.enableVertexAttribArray(0);
+    gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 20, 0);
+    gl.enableVertexAttribArray(1);
+    gl.vertexAttribPointer(1, 2, gl.FLOAT, false, 20, 8);
+    gl.enableVertexAttribArray(2);
+    gl.vertexAttribPointer(2, 1, gl.FLOAT, false, 20, 16);
+    this.verts = new Float32Array((4 + N_POINTS * MAX_FACES) * 5);
+
+    // Index buffer for up to MAX_FACES faces (triangles of the mesh, offset per face).
+    const idx = new Uint16Array(TRIS.length * MAX_FACES);
+    for (let f = 0; f < MAX_FACES; f++) for (let i = 0; i < TRIS.length; i++) idx[f * TRIS.length + i] = 4 + f * N_POINTS + TRIS[i];
+    this.ibo = gl.createBuffer();
+    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, this.ibo);
     gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, idx, gl.STATIC_DRAW);
+
+    // Unit quad for the brow pass.
+    this.quadVao = gl.createVertexArray();
+    gl.bindVertexArray(this.quadVao);
+    const qb = gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER, qb);
+    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([0, 0, 1, 0, 0, 1, 1, 1]), gl.STATIC_DRAW);
+    gl.enableVertexAttribArray(0);
+    gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
 
     this.tex = gl.createTexture();
     gl.bindTexture(gl.TEXTURE_2D, this.tex);
@@ -184,61 +161,73 @@ export class Renderer {
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
 
-    const u = (name) => gl.getUniformLocation(prog, name);
-    this.u = {
-      size: u('uSize'), faces: u('uFaces'), mirror: u('uMirror'), A: u('uA[0]'), F: u('uF[0]'),
-      V: u('uV[0]'), P: u('uP[0]'), E: u('uE[0]'), Br: u('uBr[0]'), BrW: u('uBrW[0]'), tex: u('uTex'), texel: u('uTexel'), smooth: u('uSmooth'),
-    };
-    this.bufA = new Float32Array(K * MAX_FACES * 4);
-    this.bufF = new Float32Array(MAX_FACES * 4);
-    this.bufV = new Float32Array(MAX_FACES * 4);
-    this.bufP = new Float32Array(MAX_FACES * 4);
-    this.bufE = new Float32Array(MAX_FACES * 4);
     this.bufBr = new Float32Array(MAX_FACES * 8 * 4);
     this.bufBrW = new Float32Array(MAX_FACES);
   }
 
   /**
-   * @param source  HTMLVideoElement | ImageBitmap | canvas
+   * @param source  HTMLVideoElement | canvas | ImageBitmap
    * @param W,H     source pixel size
    * @param faces   array of computeFace() results
    * @param opts    { mirror, smooth }
    */
   render(source, W, H, faces, opts = {}) {
-    const { gl, canvas, u } = this;
+    const { gl, canvas } = this;
     if (canvas.width !== W || canvas.height !== H) { canvas.width = W; canvas.height = H; }
     gl.viewport(0, 0, W, H);
-    gl.useProgram(this.prog);
+    gl.disable(gl.CULL_FACE);
+    gl.disable(gl.DEPTH_TEST);
+    const mirror = opts.mirror ? -1 : 1;
+    const nf = Math.min(faces.length, MAX_FACES);
+
+    // Fill vertex data: quad first, then each face.
+    const v = this.verts;
+    const quad = [0, 0, W, 0, 0, H, W, H];
+    for (let i = 0; i < 4; i++) { v[i * 5] = quad[i * 2]; v[i * 5 + 1] = quad[i * 2 + 1]; v[i * 5 + 2] = quad[i * 2]; v[i * 5 + 3] = quad[i * 2 + 1]; v[i * 5 + 4] = 1; }
+    for (let f = 0; f < nf; f++) {
+      const { pos, src } = faces[f];
+      let o = (4 + f * N_POINTS) * 5;
+      for (let i = 0; i < N_POINTS; i++, o += 5) {
+        v[o] = pos[i * 2]; v[o + 1] = pos[i * 2 + 1]; v[o + 2] = src[i * 2]; v[o + 3] = src[i * 2 + 1]; v[o + 4] = FEATHER[i];
+      }
+    }
+
+    gl.useProgram(this.progMesh);
     gl.bindVertexArray(this.vao);
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.vbo);
+    gl.bufferSubData(gl.ARRAY_BUFFER, 0, v, 0, (4 + nf * N_POINTS) * 5);
+    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, this.ibo);
     gl.activeTexture(gl.TEXTURE0);
     gl.bindTexture(gl.TEXTURE_2D, this.tex);
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, source);
+    gl.uniform2f(this.um.size, W, H);
+    gl.uniform1f(this.um.mirror, mirror);
+    gl.uniform1i(this.um.tex, 0);
+    gl.uniform2f(this.um.texel, 1 / W, 1 / H);
+    gl.enable(gl.BLEND);
+    gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
 
-    const nf = Math.min(faces.length, MAX_FACES);
-    this.bufA.fill(0); this.bufF.fill(1); this.bufV.fill(0); this.bufP.fill(0); this.bufE.fill(1); this.bufBr.fill(0); this.bufBrW.fill(0);
-    for (let i = 0; i < nf; i++) {
-      this.bufA.set(faces[i].handles, i * K * 4);
-      this.bufF.set(faces[i].frame, i * 4);
-      this.bufV.set(faces[i].vparams, i * 4);
-      this.bufP.set(faces[i].pparams, i * 4);
-      this.bufE.set(faces[i].ellipse, i * 4);
-      this.bufBr.set(faces[i].brow, i * 32);
-      this.bufBrW[i] = faces[i].browW;
+    gl.uniform1f(this.um.smooth, 0);
+    gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);                       // pass 1: untouched image
+    if (nf > 0) {
+      gl.uniform1f(this.um.smooth, opts.smooth ?? 0);
+      gl.drawElements(gl.TRIANGLES, nf * TRIS.length, gl.UNSIGNED_SHORT, 0);   // pass 2: warped face
     }
-    gl.uniform2f(u.size, W, H);
-    gl.uniform1i(u.faces, nf);
-    gl.uniform1f(u.mirror, opts.mirror ? -1 : 1);
-    gl.uniform4fv(u.A, this.bufA);
-    gl.uniform4fv(u.F, this.bufF);
-    gl.uniform4fv(u.V, this.bufV);
-    gl.uniform4fv(u.P, this.bufP);
-    gl.uniform4fv(u.E, this.bufE);
-    gl.uniform4fv(u.Br, this.bufBr);
-    gl.uniform1fv(u.BrW, this.bufBrW);
-    gl.uniform1i(u.tex, 0);
-    gl.uniform2f(u.texel, 1 / W, 1 / H);
-    gl.uniform1f(u.smooth, opts.smooth ?? 0);
-    gl.disable(gl.CULL_FACE);
-    gl.drawElements(gl.TRIANGLES, this.indexCount, gl.UNSIGNED_INT, 0);
+
+    if (nf > 0) {                                                   // pass 3: painted brows
+      this.bufBr.fill(0); this.bufBrW.fill(0);
+      for (let f = 0; f < nf; f++) { this.bufBr.set(faces[f].brow, f * 32); this.bufBrW[f] = faces[f].browW; }
+      gl.useProgram(this.progBrow);
+      gl.bindVertexArray(this.quadVao);
+      gl.uniform2f(this.ub.size, W, H);
+      gl.uniform1f(this.ub.mirror, mirror);
+      gl.uniform1i(this.ub.faces, nf);
+      gl.uniform4fv(this.ub.Br, this.bufBr);
+      gl.uniform1fv(this.ub.BrW, this.bufBrW);
+      gl.enable(gl.BLEND);
+      gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+      gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+      gl.disable(gl.BLEND);
+    }
   }
 }
