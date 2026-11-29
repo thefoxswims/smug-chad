@@ -2,7 +2,7 @@ import './style.css';
 import { registerSW } from 'virtual:pwa-register';
 import { Renderer } from './renderer.js';
 import { Tracker } from './tracker.js';
-import { computeFace, DEFAULT_PARAMS } from './handles.js';
+import { computeFace, DEFAULT_PARAMS, PRESETS, N_POINTS, FACE_OVAL, RING1, RING2 } from './handles.js';
 import { addPhoto, getPhoto, deletePhoto, listPhotos, makeThumb, requestPersistence } from './store.js';
 
 registerSW({ immediate: true });
@@ -38,7 +38,60 @@ const canvasBlob = (c, type = 'image/jpeg', q = 0.92) => new Promise((res) => c.
 function drawFrame(source, W, H, landmarks) {
   const faces = landmarks.map((lm) => computeFace(lm, W, H, params, mirror)).filter(Boolean);
   renderer.render(source, W, H, faces, { mirror, smooth: params.smooth });
+  drawDebug(W, H, faces);
   return faces.length;
+}
+
+// ---------- debug view (landmarks, displacement vectors, influence regions) ----------
+let debugOn = false;
+const FEATURE_COLOURS = { eyes: '#4da3ff', mouth: '#ff5ca8', cheeks: '#ffb347', brows: '#b388ff' };
+function drawDebug(W, H, faces) {
+  const cv = $('dbg');
+  if (!debugOn) { if (cv.width) { cv.width = 0; } return; }
+  if (cv.width !== W || cv.height !== H) { cv.width = W; cv.height = H; }
+  const g = cv.getContext('2d');
+  g.clearRect(0, 0, W, H);
+  const X = (x) => (mirror ? W - x : x);
+  const r = Math.max(1.5, W / 450);
+  for (const f of faces) {
+    // jaw / chin influence regions (shaded dots)
+    for (let i = 0; i < RING2; i++) {
+      const a = f.jawW[i], c = f.chinW[i];
+      if (a > 0.02) { g.fillStyle = `rgba(255,70,70,${0.35 * a})`; g.beginPath(); g.arc(X(f.pos[i * 2]), f.pos[i * 2 + 1], r * 5, 0, 7); g.fill(); }
+      if (c > 0.02) { g.fillStyle = `rgba(80,255,120,${0.35 * c})`; g.beginPath(); g.arc(X(f.pos[i * 2]), f.pos[i * 2 + 1], r * 3, 0, 7); g.fill(); }
+    }
+    // nudge influence radii
+    g.lineWidth = r * 0.8;
+    for (const n of f.nudges) {
+      g.strokeStyle = FEATURE_COLOURS[n.f] || '#fff';
+      g.beginPath(); g.arc(X(n.c[0]), n.c[1], n.r, 0, 7); g.stroke();
+    }
+    // outer rings and oval
+    g.strokeStyle = '#7fffd4'; g.lineWidth = r;
+    for (const base of [0, RING1, RING2]) {
+      g.beginPath();
+      for (let k = 0; k <= FACE_OVAL.length; k++) {
+        const i = base === 0 ? FACE_OVAL[k % FACE_OVAL.length] : base + (k % FACE_OVAL.length);
+        const x = X(f.pos[i * 2]), y = f.pos[i * 2 + 1];
+        k ? g.lineTo(x, y) : g.moveTo(x, y);
+      }
+      g.stroke();
+    }
+    // displacement vectors: original point -> warped point
+    g.strokeStyle = '#ffe14d'; g.lineWidth = r * 0.8;
+    g.beginPath();
+    for (let i = 0; i < RING2; i++) {
+      const dx = f.pos[i * 2] - f.src[i * 2], dy = f.pos[i * 2 + 1] - f.src[i * 2 + 1];
+      if (Math.hypot(dx, dy) < 1.5) continue;
+      g.moveTo(X(f.src[i * 2]), f.src[i * 2 + 1]); g.lineTo(X(f.pos[i * 2]), f.pos[i * 2 + 1]);
+    }
+    g.stroke();
+    // original (green) and transformed (red) landmarks
+    g.fillStyle = '#39ff14';
+    for (let i = 0; i < N_POINTS; i++) { g.fillRect(X(f.src[i * 2]) - r / 2, f.src[i * 2 + 1] - r / 2, r, r); }
+    g.fillStyle = '#ff3355';
+    for (let i = 0; i < N_POINTS; i++) { g.fillRect(X(f.pos[i * 2]) - r / 2, f.pos[i * 2 + 1] - r / 2, r, r); }
+  }
 }
 
 // ---------- camera ----------
@@ -171,16 +224,33 @@ function cameraError(e) {
 // ---------- sliders ----------
 const SLIDERS = [
   ['intensity', 'Overall', 0, 2],
-  ['jaw', 'Jaw width', 0, 2],
-  ['chin', 'Chin length', 0, 2],
-  ['eyes', 'Squint & brows', 0, 2],
-  ['smirk', 'Smirk', 0, 2],
-  ['brows', 'Bold brows', 0, 1.5],
-  ['asym', 'Brow asymmetry', -1, 1],
+  ['jaw', 'Jaw', 0, 2],
+  ['chin', 'Chin', 0, 2],
+  ['mouth', 'Mouth / smirk', 0, 2],
+  ['brows', 'Eyebrows', 0, 2],
+  ['cheeks', 'Cheeks', 0, 2],
+  ['eyes', 'Squint', 0, 2],
+  ['asym', 'Asymmetry', -1, 1],
   ['smooth', 'Skin smoothing', 0, 1],
 ];
 
+function applyParams(next) {
+  params = { ...DEFAULT_PARAMS, ...next };
+  localStorage.setItem('params', JSON.stringify(params));
+  buildSliders();
+  if (mode === 'photo') renderPhoto();
+}
+
 function buildSliders() {
+  const pr = $('presets');
+  if (!pr.childElementCount) {
+    for (const [name, vals] of Object.entries(PRESETS)) {
+      const b = document.createElement('button');
+      b.textContent = name;
+      b.addEventListener('click', () => applyParams({ ...params, ...vals }));
+      pr.appendChild(b);
+    }
+  }
   const box = $('sliders');
   box.innerHTML = '';
   for (const [key, label, min, max] of SLIDERS) {
@@ -271,10 +341,10 @@ function wire() {
   });
 
   $('btn-tune').addEventListener('click', () => { $('panel').hidden = !$('panel').hidden; });
-  $('btn-reset').addEventListener('click', () => {
-    params = { ...DEFAULT_PARAMS };
-    localStorage.setItem('params', JSON.stringify(params));
-    buildSliders();
+  $('btn-reset').addEventListener('click', () => applyParams({}));
+  $('btn-debug').addEventListener('click', () => {
+    debugOn = !debugOn;
+    $('btn-debug').textContent = 'Debug view: ' + (debugOn ? 'on' : 'off');
     if (mode === 'photo') renderPhoto();
   });
 

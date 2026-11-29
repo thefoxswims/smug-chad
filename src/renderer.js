@@ -3,14 +3,17 @@
 //   pass 2: the face mesh, drawn at the warped landmark positions but textured from the original
 //           ones (so skin is stretched into the new shape), with light edge-preserving smoothing
 //   pass 3: painted brows (alpha-blended capsules)
-import { MAX_FACES, N_POINTS, FEATHER } from './handles.js';
-import { TRIS } from './mesh.js';
+import { MAX_FACES, N_VERTS, SMOOTH_MASK, RING_TRIS } from './handles.js';
+import { TRIS as BASE_TRIS } from './mesh.js';
+
+const TRIS = new Uint16Array(BASE_TRIS.length + RING_TRIS.length);
+TRIS.set(BASE_TRIS); TRIS.set(RING_TRIS, BASE_TRIS.length);
 
 const VERT = `#version 300 es
 precision highp float;
 in vec2 aPos;      // where to draw (px)
 in vec2 aSrc;      // where to read from (px)
-in float aAlpha;   // 0 on the lower jaw outline (soft edge), 1 elsewhere
+in float aAlpha;   // skin-smoothing strength: 1 on the face, 0 on the jaw outline and outside it
 uniform vec2 uSize;
 uniform float uMirror;
 out vec2 vTex;
@@ -47,12 +50,13 @@ void main() {
         wsum += w;
       }
     }
-    c = mix(c, acc / wsum, clamp(uSmooth, 0.0, 1.0));
+    float sm = clamp(uSmooth, 0.0, 1.0) * vAlpha;
+    c = mix(c, acc / wsum, sm);
     // calmer, warmer skin: ease off blotchy redness
     float l = dot(c, vec3(0.299, 0.587, 0.114));
-    c = mix(c, vec3(l) + (c - vec3(l)) * vec3(0.86, 1.0, 1.0), 0.7 * uSmooth);
+    c = mix(c, vec3(l) + (c - vec3(l)) * vec3(0.86, 1.0, 1.0), 0.7 * sm);
   }
-  outColor = vec4(c, vAlpha);
+  outColor = vec4(c, 1.0);
 }`;
 
 const BROW_VERT = `#version 300 es
@@ -135,18 +139,18 @@ export class Renderer {
     gl.bindVertexArray(this.vao);
     this.vbo = gl.createBuffer();
     gl.bindBuffer(gl.ARRAY_BUFFER, this.vbo);
-    gl.bufferData(gl.ARRAY_BUFFER, (4 + N_POINTS * MAX_FACES) * 20, gl.DYNAMIC_DRAW);
+    gl.bufferData(gl.ARRAY_BUFFER, (4 + N_VERTS * MAX_FACES) * 20, gl.DYNAMIC_DRAW);
     gl.enableVertexAttribArray(0);
     gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 20, 0);
     gl.enableVertexAttribArray(1);
     gl.vertexAttribPointer(1, 2, gl.FLOAT, false, 20, 8);
     gl.enableVertexAttribArray(2);
     gl.vertexAttribPointer(2, 1, gl.FLOAT, false, 20, 16);
-    this.verts = new Float32Array((4 + N_POINTS * MAX_FACES) * 5);
+    this.verts = new Float32Array((4 + N_VERTS * MAX_FACES) * 5);
 
     // Index buffer for up to MAX_FACES faces (triangles of the mesh, offset per face).
     const idx = new Uint16Array(TRIS.length * MAX_FACES);
-    for (let f = 0; f < MAX_FACES; f++) for (let i = 0; i < TRIS.length; i++) idx[f * TRIS.length + i] = 4 + f * N_POINTS + TRIS[i];
+    for (let f = 0; f < MAX_FACES; f++) for (let i = 0; i < TRIS.length; i++) idx[f * TRIS.length + i] = 4 + f * N_VERTS + TRIS[i];
     this.ibo = gl.createBuffer();
     gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, this.ibo);
     gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, idx, gl.STATIC_DRAW);
@@ -192,16 +196,16 @@ export class Renderer {
     for (let i = 0; i < 4; i++) { v[i * 5] = quad[i * 2]; v[i * 5 + 1] = quad[i * 2 + 1]; v[i * 5 + 2] = quad[i * 2]; v[i * 5 + 3] = quad[i * 2 + 1]; v[i * 5 + 4] = 1; }
     for (let f = 0; f < nf; f++) {
       const { pos, src } = faces[f];
-      let o = (4 + f * N_POINTS) * 5;
-      for (let i = 0; i < N_POINTS; i++, o += 5) {
-        v[o] = pos[i * 2]; v[o + 1] = pos[i * 2 + 1]; v[o + 2] = src[i * 2]; v[o + 3] = src[i * 2 + 1]; v[o + 4] = FEATHER[i];
+      let o = (4 + f * N_VERTS) * 5;
+      for (let i = 0; i < N_VERTS; i++, o += 5) {
+        v[o] = pos[i * 2]; v[o + 1] = pos[i * 2 + 1]; v[o + 2] = src[i * 2]; v[o + 3] = src[i * 2 + 1]; v[o + 4] = SMOOTH_MASK[i];
       }
     }
 
     gl.useProgram(this.progMesh);
     gl.bindVertexArray(this.vao);
     gl.bindBuffer(gl.ARRAY_BUFFER, this.vbo);
-    gl.bufferSubData(gl.ARRAY_BUFFER, 0, v, 0, (4 + nf * N_POINTS) * 5);
+    gl.bufferSubData(gl.ARRAY_BUFFER, 0, v, 0, (4 + nf * N_VERTS) * 5);
     gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, this.ibo);
     gl.activeTexture(gl.TEXTURE0);
     gl.bindTexture(gl.TEXTURE_2D, this.tex);

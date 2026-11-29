@@ -13,6 +13,7 @@
 <body>
   <div id="app" data-mode="camera">
     <canvas id="stage"></canvas>
+    <canvas id="dbg"></canvas>
     <video id="cam" playsinline muted></video>
     <div id="hint" hidden>No face found — point the camera at a face</div>
     <div id="flash"></div>
@@ -26,8 +27,12 @@
     </header>
 
     <section id="panel" hidden>
+      <div id="presets"></div>
       <div id="sliders"></div>
-      <button id="btn-reset" class="text-btn">Reset to default</button>
+      <div class="panel-foot">
+        <button id="btn-debug" class="text-btn">Debug view: off</button>
+        <button id="btn-reset" class="text-btn">Reset</button>
+      </div>
     </section>
 
     <footer id="bar">
