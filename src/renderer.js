@@ -1,6 +1,6 @@
 // WebGL2 renderer: draws the image on a fine grid whose texture coordinates are
 // pulled by Gaussian "liquify" handles (inverse warp), then lightly smooths skin.
-import { K, MAX_FACES, RADII, N_BLEND, N_ANCHOR } from './handles.js';
+import { K, MAX_FACES, RADII } from './handles.js';
 
 const GRID = 128;
 
@@ -12,10 +12,11 @@ in vec2 aUV;
 uniform vec2 uSize;
 uniform int uFaces;
 uniform float uMirror;
-uniform vec4 uA[${K * MAX_FACES}];
-uniform float uS[${MAX_FACES}];
-uniform vec4 uE[${MAX_FACES}];
-uniform float uRoll[${MAX_FACES}];
+uniform vec4 uA[${K * MAX_FACES}];     // local handles: centre.xy, displacement.xy
+uniform vec4 uF[${MAX_FACES}];         // face frame: origin.xy, s, roll
+uniform vec4 uV[${MAX_FACES}];         // vNose, vChin, E (chin push), unused
+uniform vec4 uP[${MAX_FACES}];         // jaw widening, mouth narrowing, mouthU, mouthV (output frame)
+uniform vec4 uE[${MAX_FACES}];         // skin-smoothing ellipse
 const float RR[${K}] = float[${K}](${RADII.map(f).join(',')});
 out vec2 vTex;
 out float vMask;
@@ -24,25 +25,37 @@ void main() {
   vec2 d = vec2(0.0);
   for (int fi = 0; fi < ${MAX_FACES}; fi++) {
     if (fi >= uFaces) break;
-    float r0 = uS[fi];
-    // Normalised blend of lower-face handles + zero-displacement anchors.
-    vec2 num = vec2(0.0);
-    float den = 0.15;
-    for (int k = 0; k < ${N_BLEND + N_ANCHOR}; k++) {
+    vec4 F = uF[fi];
+    float s = F.z;
+    vec2 ex = vec2(cos(F.w), sin(F.w));
+    vec2 ey = vec2(-ex.y, ex.x);
+    vec2 rel = (p - F.xy) / s;
+    float u = dot(rel, ex), v = dot(rel, ey);
+    vec4 V = uV[fi], P = uP[fi];
+    float E = V.z;
+
+    // 1) Long chin: push the lower face down, smoothly, fading out at the sides of the face.
+    float side = 1.0 - smoothstep(0.75, 1.35, abs(u));
+    float dv = E * smoothstep(V.x, V.y + E, v) * side;
+
+    // 2) Wide jaw: widen the lower face, strongest around the chin, easing off down the neck.
+    float jawBand = smoothstep(V.x + 0.2 + 0.4 * E, V.y + E - 0.1, v) * (1.0 - 0.45 * smoothstep(V.y + E + 0.3, V.y + E + 1.0, v));
+    float du = u * P.x * jawBand * (1.0 - smoothstep(0.9, 1.9, abs(u)));
+
+    // 3) Narrower mouth: squeeze horizontally about the (stretched) mouth centre.
+    float gm = exp(-(pow((u - P.z) / 0.50, 2.0) + pow((v - P.w) / 0.20, 2.0)) * 0.5);
+    du -= (u - P.z) * P.y * gm;
+
+    d += (du * ex + dv * ey) * s;
+
+    // 4) Local handles: lids, brows, smirk (additive), and eye shrink (scale about the eye).
+    for (int k = 0; k < ${K}; k++) {
       vec4 h = uA[fi * ${K} + k];
       vec2 q = p - h.xy;
-      float r = RR[k] * r0;
-      float w = exp(-dot(q, q) / (2.0 * r * r));
-      num += h.zw * w;
-      den += w;
-    }
-    d += num / den;
-    // Small additive local nudges (eyes, brows, mouth corners).
-    for (int k = ${N_BLEND + N_ANCHOR}; k < ${K}; k++) {
-      vec4 h = uA[fi * ${K} + k];
-      vec2 q = p - h.xy;
-      float r = RR[k] * r0;
-      d += h.zw * exp(-dot(q, q) / (2.0 * r * r));
+      float r = RR[k] * s;
+      float g = exp(-dot(q, q) / (2.0 * r * r));
+      if (k < 10) d += h.zw * g;
+      else d -= q * h.z * g;
     }
   }
   vec2 src = p - d;
@@ -51,9 +64,10 @@ void main() {
   for (int fi = 0; fi < ${MAX_FACES}; fi++) {
     if (fi >= uFaces) break;
     vec4 e = uE[fi];
-    float c = cos(-uRoll[fi]), s = sin(-uRoll[fi]);
+    float roll = uF[fi].w;
+    float c = cos(-roll), sn = sin(-roll);
     vec2 q = src - e.xy;
-    vec2 l = vec2(c * q.x - s * q.y, s * q.x + c * q.y) / e.zw;
+    vec2 l = vec2(c * q.x - sn * q.y, sn * q.x + c * q.y) / e.zw;
     m = max(m, 1.0 - smoothstep(0.7, 1.05, length(l)));
   }
   vMask = m;
@@ -146,13 +160,14 @@ export class Renderer {
 
     const u = (name) => gl.getUniformLocation(prog, name);
     this.u = {
-      size: u('uSize'), faces: u('uFaces'), mirror: u('uMirror'), A: u('uA[0]'), S: u('uS[0]'),
-      E: u('uE[0]'), Roll: u('uRoll[0]'), tex: u('uTex'), texel: u('uTexel'), smooth: u('uSmooth'),
+      size: u('uSize'), faces: u('uFaces'), mirror: u('uMirror'), A: u('uA[0]'), F: u('uF[0]'),
+      V: u('uV[0]'), P: u('uP[0]'), E: u('uE[0]'), tex: u('uTex'), texel: u('uTexel'), smooth: u('uSmooth'),
     };
     this.bufA = new Float32Array(K * MAX_FACES * 4);
-    this.bufS = new Float32Array(MAX_FACES);
+    this.bufF = new Float32Array(MAX_FACES * 4);
+    this.bufV = new Float32Array(MAX_FACES * 4);
+    this.bufP = new Float32Array(MAX_FACES * 4);
     this.bufE = new Float32Array(MAX_FACES * 4);
-    this.bufR = new Float32Array(MAX_FACES);
   }
 
   /**
@@ -172,20 +187,22 @@ export class Renderer {
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, source);
 
     const nf = Math.min(faces.length, MAX_FACES);
-    this.bufA.fill(0); this.bufS.fill(1); this.bufE.fill(1); this.bufR.fill(0);
+    this.bufA.fill(0); this.bufF.fill(1); this.bufV.fill(0); this.bufP.fill(0); this.bufE.fill(1);
     for (let i = 0; i < nf; i++) {
       this.bufA.set(faces[i].handles, i * K * 4);
-      this.bufS[i] = faces[i].s;
+      this.bufF.set(faces[i].frame, i * 4);
+      this.bufV.set(faces[i].vparams, i * 4);
+      this.bufP.set(faces[i].pparams, i * 4);
       this.bufE.set(faces[i].ellipse, i * 4);
-      this.bufR[i] = faces[i].roll;
     }
     gl.uniform2f(u.size, W, H);
     gl.uniform1i(u.faces, nf);
     gl.uniform1f(u.mirror, opts.mirror ? -1 : 1);
     gl.uniform4fv(u.A, this.bufA);
-    gl.uniform1fv(u.S, this.bufS);
+    gl.uniform4fv(u.F, this.bufF);
+    gl.uniform4fv(u.V, this.bufV);
+    gl.uniform4fv(u.P, this.bufP);
     gl.uniform4fv(u.E, this.bufE);
-    gl.uniform1fv(u.Roll, this.bufR);
     gl.uniform1i(u.tex, 0);
     gl.uniform2f(u.texel, 1 / W, 1 / H);
     gl.uniform1f(u.smooth, opts.smooth ?? 0);

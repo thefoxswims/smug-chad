@@ -1,35 +1,26 @@
-// Turns MediaPipe face landmarks into "liquify handles".
-// Each handle = (centre x, centre y, displacement x, displacement y) in image pixels,
-// plus a Gaussian radius (as a fraction of the face scale, fixed per handle slot).
+// Turns MediaPipe face landmarks into the parameters of the "tough guy / chad" warp.
 //
-// Face frame: ex = along the eye line (towards image-right), ey = down the face.
-// All displacements are expressed in that frame and scaled by s = outer eye distance,
-// so the effect adapts to face size and head roll.
+// Everything is expressed in a face-aligned frame, in units of s (the outer-eye distance):
+//   origin = midpoint between the eyes, u = across the face (along the eye line),
+//   v = down the face, so the nose base is near v = 0.5 and the chin near v = 1.2.
+//
+// The warp has two kinds of parts (see renderer.js):
+//   * analytic fields   — lower-face elongation (long chin), wide jaw, narrower mouth;
+//   * local handles     — squinting eyes, heavy brows, smirk (small Gaussian nudges).
 
-// Handle layout per face (slots):
-//   0..9   "blend" handles for the lower face (chin, mouth, jaw, cheeks) — blended as a weighted
-//          average together with the anchors, so overlapping handles can never stack up and fold.
-//   10..15 anchors (zero displacement) that pin the upper face / nose / temples in place.
-//   16..25 "local" handles (eyelids, brows, mouth corners) — small additive nudges.
-export const N_BLEND = 10;
-export const N_ANCHOR = 6;
-export const N_LOCAL = 10;
-export const K = N_BLEND + N_ANCHOR + N_LOCAL; // 26 handles per face
 export const MAX_FACES = 3;
 
-// Gaussian radius (fraction of s) for each handle slot — keep in sync with shader.
+// Local handle slots (Gaussian radius = RADII[k] * s):
+//   0,1 upper lids  2,3 lower lids  4,5 brow inner  6,7 brow outer  8,9 mouth corners
+//   10,11 eye shrink (scale about the eye centre; z holds the strength)
+export const K = 12;
 export const RADII = [
-  0.45, 0.50,            // 0 chin, 1 lower lip
-  0.45, 0.45,            // 2,3 jaw angle L/R
-  0.42, 0.42,            // 4,5 mid jaw L/R
-  0.45, 0.45,            // 6,7 lower cheek L/R
-  0.45, 0.45,            // 8,9 cheek/ear L/R
-  0.33, 0.33, 0.33, 0.33, 0.33, 0.33, // 10..15 anchors
-  0.11, 0.11,            // 16,17 upper lid L/R
-  0.10, 0.10,            // 18,19 lower lid L/R
-  0.16, 0.16,            // 20,21 brow inner L/R
-  0.18, 0.18,            // 22,23 brow outer L/R
-  0.14, 0.14,            // 24,25 mouth corners L/R
+  0.11, 0.11,
+  0.10, 0.10,
+  0.17, 0.17,
+  0.19, 0.19,
+  0.14, 0.14,
+  0.22, 0.22,
 ];
 
 export const DEFAULT_PARAMS = {
@@ -38,100 +29,109 @@ export const DEFAULT_PARAMS = {
   chin: 1.0,
   eyes: 1.0,
   smirk: 1.0,
-  asym: 0.6,
-  smooth: 0.35,
+  asym: 0.8,
+  smooth: 0.5,
 };
 
 // Landmark indices (MediaPipe Face Mesh, 478-point refined model).
 const LM = {
   eyeOuterL: 33, eyeOuterR: 263,
-  chin: 152, lowerLip: 17,
-  jawAngleL: 58, jawAngleR: 288,
-  midJawL: 150, midJawR: 379,
-  lowCheekL: 205, lowCheekR: 425,
-  earL: 234, earR: 454,
+  eyeInnerL: 133, eyeInnerR: 362,
+  noseBase: 2, mouth: 13, chin: 152,
   upperLidL: 159, upperLidR: 386,
   lowerLidL: 145, lowerLidR: 374,
   browInnerL: 107, browInnerR: 336,
   browOuterL: 46, browOuterR: 276,
   mouthL: 61, mouthR: 291,
-  noseTip: 1, bridge: 168, templeL: 127, templeR: 356, cheekboneL: 50, cheekboneR: 280,
 };
 
 /** Indices we need smoothed between frames. */
 export const USED_LANDMARKS = Array.from(new Set(Object.values(LM).concat([1, 168])));
 
+const smoothstep = (a, b, x) => {
+  const t = Math.min(1, Math.max(0, (x - a) / (b - a)));
+  return t * t * (3 - 2 * t);
+};
+
 /**
- * @param lm      array of {x,y} normalised landmarks (index addressable)
+ * @param lm      landmarks (index addressable, normalised {x,y})
  * @param W,H     image size in px
  * @param p       slider params
- * @param mirror  true when output is mirrored (selfie) so asymmetry matches the reference look
+ * @param mirror  true when the output is mirrored (selfie) so the asymmetric brow ends up on the same side as the reference
  */
 export function computeFace(lm, W, H, p, mirror) {
   const P = (i) => [lm[i].x * W, lm[i].y * H];
   const a = P(LM.eyeOuterL), b = P(LM.eyeOuterR);
-  const dx = b[0] - a[0], dy = b[1] - a[1];
-  const s = Math.hypot(dx, dy);
+  const s = Math.hypot(b[0] - a[0], b[1] - a[1]);
   if (!(s > 8)) return null;
-  const ang = Math.atan2(dy, dx);
-  const ex = [Math.cos(ang), Math.sin(ang)];
-  const ey = [-Math.sin(ang), Math.cos(ang)];
+  const roll = Math.atan2(b[1] - a[1], b[0] - a[0]);
+  const ex = [Math.cos(roll), Math.sin(roll)];
+  const ey = [-Math.sin(roll), Math.cos(roll)];
+  const origin = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2];
+
+  // pixel -> face frame, and back
+  const toUV = (pt) => {
+    const rx = (pt[0] - origin[0]) / s, ry = (pt[1] - origin[1]) / s;
+    return [rx * ex[0] + ry * ex[1], rx * ey[0] + ry * ey[1]];
+  };
+  const fromUV = (u, v) => [origin[0] + (u * ex[0] + v * ey[0]) * s, origin[1] + (u * ex[1] + v * ey[1]) * s];
+  const dir = (du, dv) => [(du * ex[0] + dv * ey[0]) * s, (du * ex[1] + dv * ey[1]) * s];
 
   const I = p.intensity;
   const Gj = I * p.jaw, Gc = I * p.chin, Ge = I * p.eyes, Gs = I * p.smirk;
   const A = p.asym * (mirror ? -1 : 1);
 
-  const out = new Float32Array(K * 4);
-  const set = (k, lmIndex, u, v) => {
-    const c = P(lmIndex);
-    out[k * 4] = c[0];
-    out[k * 4 + 1] = c[1];
-    out[k * 4 + 2] = (u * ex[0] + v * ey[0]) * s;
-    out[k * 4 + 3] = (u * ex[1] + v * ey[1]) * s;
+  // ---- analytic lower-face fields -------------------------------------------
+  const vNose = toUV(P(LM.noseBase))[1];
+  const vChin = toUV(P(LM.chin))[1];
+  const E = 0.38 * Gc;            // how far the chin is pushed down (units of s)
+  const jaw = 0.40 * Gj;          // jaw widening
+  const narrow = 0.24 * Gs;       // mouth narrowing
+
+  // Where the mouth ends up once the lower face has been stretched (must mirror the shader).
+  const stretch = (v) => E * smoothstep(vNose, vChin + E, v);
+  const mouthSrc = toUV(P(LM.mouth));
+  const mouthOut = [mouthSrc[0], mouthSrc[1] + stretch(mouthSrc[1])];
+
+  // ---- local handles ---------------------------------------------------------
+  const h = new Float32Array(K * 4);
+  const set = (k, pt, du, dv) => {
+    const d = dir(du, dv);
+    h[k * 4] = pt[0]; h[k * 4 + 1] = pt[1]; h[k * 4 + 2] = d[0]; h[k * 4 + 3] = d[1];
   };
 
-  // --- blended lower face -------------------------------------------------
-  const B = 1.9; // overall strength of the lower-face reshaping
-  set(0, LM.chin, B * (0), B * (0.40 * Gc));
-  set(1, LM.lowerLip, B * (0), B * (0.17 * Gc));
-  set(2, LM.jawAngleL, B * (-0.32 * Gj), B * (0.10 * Gj));
-  set(3, LM.jawAngleR, B * (0.32 * Gj), B * (0.10 * Gj));
-  set(4, LM.midJawL, B * (-0.24 * Gj), B * (0.14 * Gj + 0.05 * Gc));
-  set(5, LM.midJawR, B * (0.24 * Gj), B * (0.14 * Gj + 0.05 * Gc));
-  set(6, LM.lowCheekL, B * (-0.17 * Gj), B * (0.04 * Gj));
-  set(7, LM.lowCheekR, B * (0.17 * Gj), B * (0.04 * Gj));
-  set(8, LM.earL, B * (-0.08 * Gj), B * (0));
-  set(9, LM.earR, B * (0.08 * Gj), B * (0));
-
-  // --- anchors (do not move) ----------------------------------------------
-  set(10, LM.noseTip, 0, 0);
-  set(11, LM.bridge, 0, 0);
-  set(12, LM.templeL, 0, 0);
-  set(13, LM.templeR, 0, 0);
-  set(14, LM.cheekboneL, 0, 0);
-  set(15, LM.cheekboneR, 0, 0);
-
-  // --- local nudges ------------------------------------------------------------
   // Squint: upper lids down, lower lids up.
-  set(16, LM.upperLidL, 0, 0.065 * Ge);
-  set(17, LM.upperLidR, 0, 0.065 * Ge);
-  set(18, LM.lowerLidL, 0, -0.025 * Ge);
-  set(19, LM.lowerLidR, 0, -0.025 * Ge);
+  set(0, P(LM.upperLidL), 0, 0.075 * Ge);
+  set(1, P(LM.upperLidR), 0, 0.075 * Ge);
+  set(2, P(LM.lowerLidL), 0, -0.030 * Ge);
+  set(3, P(LM.lowerLidR), 0, -0.030 * Ge);
 
-  // Heavy angled brows; asymmetry lifts one and lowers the other.
-  const liftL = -0.05 * A * Ge, liftR = 0.03 * A * Ge;
-  set(20, LM.browInnerL, 0.03 * Ge, 0.095 * Ge + liftL);
-  set(21, LM.browInnerR, -0.03 * Ge, 0.095 * Ge + liftR);
-  set(22, LM.browOuterL, 0, 0.02 * Ge + liftL);
-  set(23, LM.browOuterR, 0, 0.02 * Ge + liftR);
+  // Heavy, angled brows; asymmetry arches one and drops the other.
+  const liftL = -0.08 * A * Ge, liftR = 0.05 * A * Ge;
+  set(4, P(LM.browInnerL), 0.04 * Ge, 0.10 * Ge + liftL);
+  set(5, P(LM.browInnerR), -0.04 * Ge, 0.10 * Ge + liftR);
+  set(6, P(LM.browOuterL), 0, 0.03 * Ge + liftL);
+  set(7, P(LM.browOuterR), 0, 0.03 * Ge + liftR);
 
-  // Smug little mouth: corners pulled in, one side up.
-  set(24, LM.mouthL, 0.05 * Gs, -0.010 * Gs);
-  set(25, LM.mouthR, -0.05 * Gs, -0.040 * Gs);
+  // Smirk: mouth corners (at their stretched positions) pulled in, one side up.
+  const cornerL = toUV(P(LM.mouthL)), cornerR = toUV(P(LM.mouthR));
+  set(8, fromUV(cornerL[0], cornerL[1] + stretch(cornerL[1])), 0.03 * Gs, -0.015 * Gs);
+  set(9, fromUV(cornerR[0], cornerR[1] + stretch(cornerR[1])), -0.03 * Gs, -0.050 * Gs);
 
-  // Face ellipse used for skin smoothing (centre between eyes, shifted down).
-  const mid = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2];
-  const centre = [mid[0] + ey[0] * 0.45 * s, mid[1] + ey[1] * 0.45 * s];
+  // Eyes get a little smaller overall (scale about each eye centre; strength in .z).
+  const eyeL = [(P(LM.eyeOuterL)[0] + P(LM.eyeInnerL)[0]) / 2, (P(LM.eyeOuterL)[1] + P(LM.eyeInnerL)[1]) / 2];
+  const eyeR = [(P(LM.eyeOuterR)[0] + P(LM.eyeInnerR)[0]) / 2, (P(LM.eyeOuterR)[1] + P(LM.eyeInnerR)[1]) / 2];
+  h.set([eyeL[0], eyeL[1], 0.28 * Ge, 0], 10 * 4);
+  h.set([eyeR[0], eyeR[1], 0.28 * Ge, 0], 11 * 4);
 
-  return { handles: out, s, ellipse: [centre[0], centre[1], 0.80 * s, 1.05 * s], roll: ang };
+  return {
+    handles: h,
+    frame: [origin[0], origin[1], s, roll],
+    vparams: [vNose, vChin, E, 0],
+    pparams: [jaw, narrow, mouthOut[0], mouthOut[1]],
+    // skin-smoothing ellipse (centre of the face, in source pixels)
+    ellipse: [origin[0] + ey[0] * 0.45 * s, origin[1] + ey[1] * 0.45 * s, 0.80 * s, 1.05 * s],
+    s,
+    roll,
+  };
 }

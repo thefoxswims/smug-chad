@@ -78,3 +78,7 @@ input[type='range'] { width: 100%; accent-color: var(--accent); height: 28px; }
 .splash-card h1 { margin: 10px 0 0; font-size: 30px; letter-spacing: 0.06em; }
 .splash-card p { color: var(--muted); line-height: 1.55; font-size: 15px; margin: 8px 0 18px; }
 .splash-card .error { color: var(--danger); font-size: 14px; margin-top: 12px; }
+
+.splash-actions { display: flex; gap: 12px; flex-wrap: wrap; justify-content: center; }
+.pill.ghost { background: transparent; color: var(--text); border: 1.5px solid var(--line); }
+.pill.big { padding: 16px 28px; }

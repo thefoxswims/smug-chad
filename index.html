@@ -79,8 +79,10 @@
         <img src="icons/icon-192.png" alt="" width="96" height="96" />
         <h1>Smug Chad</h1>
         <p>A live face filter that runs entirely on your phone.<br />No accounts, no uploads, no servers — your photos never leave this device.</p>
-        <button id="btn-start" class="pill big" disabled>Loading face model…</button>
-        <button id="btn-splash-import" class="text-btn">or choose a photo instead</button>
+        <div class="splash-actions">
+          <button id="btn-start" class="pill big" disabled>Loading face model…</button>
+          <button id="btn-splash-import" class="pill big ghost">Choose photo</button>
+        </div>
         <p id="splash-error" class="error" hidden></p>
       </div>
     </section>
