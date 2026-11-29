@@ -1,7 +1,7 @@
 # Smug Chad
 
-A private PWA that applies the Snapchat "Tough Guy" lens look — wide square jaw, long broad chin,
-one raised eyebrow and a smirk — live through the camera or to a photo from your phone.
+A private PWA that applies the Snapchat "Tough Guy" lens look — square jaw, long chin with a broad
+flat bottom, hard-arched bold brows, hooded eyes and a smirk — live through the camera or to a photo from your phone.
 Everything runs on the device: no servers, no accounts, no analytics.
 
 ## How it works
@@ -9,7 +9,7 @@ Everything runs on the device: no servers, no accounts, no analytics.
 | File | What it does |
 | --- | --- |
 | `src/tracker.js` | MediaPipe Face Landmarker (478 points, up to 3 faces), with jitter smoothing for video |
-| `src/warp.js` | Builds the effect: moves ~110 control points (jaw outline, chin, brows, lids, mouth corner), pins the eyes/nose/lips/forehead, fits a thin-plate spline to the *inverse* mapping and samples it on a 48×48 grid in the face's own coordinate frame, plus a contour-shadow channel under the new jaw line |
+| `src/warp.js` | Builds the effect: moves ~120 control points to a shape measured from a real before/after of the lens (jaw outline, chin, brows, lids, mouth), pins the eyes/nose/lips/forehead, fits a thin-plate spline to the *inverse* mapping and samples it on a 48×48 grid in the face's own coordinate frame, plus shading channels for the jaw shadow, cheek hollows and bolder brows |
 | `src/renderer.js` | WebGL2: for every output pixel, reads the image at the displaced position (backward warp, so no holes or tearing) and applies the shadow |
 | `src/main.js` | Camera / photo / gallery UI, settings sliders and presets |
 

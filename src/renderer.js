@@ -31,7 +31,7 @@ void main() {
   vec2 p = vec2(gl_FragCoord.x, uSize.y - gl_FragCoord.y);
   if (uMirror > 0.5) p.x = uSize.x - p.x;
   vec2 src = p;
-  float shade = 0.0;
+  float shade = 0.0, brow = 0.0;
   for (int i = 0; i < ${MAX_FACES}; i++) {
     if (i >= uFaces) break;
     vec2 ex = uFrame[i].zw, ey = vec2(-ex.y, ex.x);
@@ -41,10 +41,13 @@ void main() {
     vec4 f = field(i, uv);
     src += (f.x * ex + f.y * ey) * uScale[i];
     shade += f.z;
+    brow += f.w;
   }
   vec3 c = texture(uImg, src / uSize).rgb;
   shade = clamp(shade, 0.0, 1.0);
   c = mix(c, c * vec3(0.50, 0.42, 0.38), shade * 0.85);
+  // bolder brows: squaring darkens hair far more than the skin around it
+  c = mix(c, c * c * vec3(1.0, 0.95, 0.9), clamp(brow, 0.0, 1.0) * 0.9);
   outColor = vec4(c, 1.0);
 }`;
 

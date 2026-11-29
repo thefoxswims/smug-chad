@@ -172,10 +172,11 @@ const SLIDERS = [
   ['intensity', 'Overall', 0, 2],
   ['jaw', 'Jaw', 0, 2],
   ['chin', 'Chin', 0, 2],
-  ['brow', 'Eyebrow', 0, 2],
+  ['brow', 'Brow arch', 0, 2],
+  ['browDark', 'Bold brows', 0, 1.5],
   ['smirk', 'Smirk', 0, 2],
   ['squint', 'Squint', 0, 2],
-  ['contour', 'Shadow', 0, 1.5],
+  ['contour', 'Shading', 0, 1.5],
 ];
 
 function syncPanel() {

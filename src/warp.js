@@ -2,15 +2,17 @@
 //
 // How it works
 //   1. From the tracked landmarks we build a face-aligned frame (u across the face, v down it, in
-//      units of s = distance between the outer eye corners).
-//   2. We pick ~100 control points (landmarks + a few synthetic points) and decide where each one
-//      should move to: a boxy, wide jaw, a long, broad, flat chin, one eyebrow raised, the other
-//      lowered, a one-sided smirk and a slight squint. Eyes, nose, lips and the upper face are pinned.
-//      A ring of pinned anchors around the head keeps the background still.
+//      units of s = distance between the outer eye corners; origin between the eyes).
+//   2. We decide where ~110 control points should move to. The shape was measured from a real
+//      before/after of the Snapchat lens: the whole lower face becomes a box as wide as the cheeks,
+//      with jaw corners below the original chin, a long chin with a broad flat bottom and a thick
+//      neck; both brows are pulled into a hard arch (inner ends down, outer ends up); the upper
+//      lids drop into a hooded squint; the mouth widens with one corner pulled up into a smirk.
+//      Eyes, nose and forehead are pinned and a ring of anchors keeps the background still.
 //   3. A thin-plate spline is fitted to the *inverse* mapping (output position -> where to read the
-//      original image), and sampled on a grid over the face. The renderer uploads that grid as a
-//      texture and, for every output pixel, reads the camera image at the displaced position.
-//   4. A soft shadow is painted under the new jaw line to sell the chiselled look.
+//      original image) and sampled on a grid in the face's own frame. The renderer reads the
+//      camera image at the displaced position for every output pixel.
+//   4. Two shading channels: a shadow under the new jaw line, and darker, bolder brows.
 //
 // Everything is in source-image pixel space; mirroring for the selfie camera happens at display time.
 
@@ -21,36 +23,49 @@ export const DEFAULT_PARAMS = {
   jaw: 1.0,
   chin: 1.0,
   brow: 1.0,
+  browDark: 0.6,
   smirk: 1.0,
-  squint: 0.5,
-  contour: 0.6,
-  side: 1, // which side (as seen on screen) gets the raised brow and smirk: 1 = right, -1 = left
+  squint: 1.0,
+  contour: 0.8,
+  side: 1, // which side (as seen on screen) gets the smirk: 1 = right, -1 = left
 };
 
 export const PRESETS = {
-  Subtle: { intensity: 0.55, jaw: 1, chin: 1, brow: 0.9, smirk: 0.9, squint: 0.4, contour: 0.4 },
-  'Tough guy': { intensity: 1, jaw: 1, chin: 1, brow: 1, smirk: 1, squint: 0.5, contour: 0.6 },
-  Gigachad: { intensity: 1.35, jaw: 1.15, chin: 1.3, brow: 1.1, smirk: 1.1, squint: 0.7, contour: 0.85 },
+  Subtle: { intensity: 0.55, jaw: 1, chin: 1, brow: 1, browDark: 0.4, smirk: 0.9, squint: 0.8, contour: 0.5 },
+  'Tough guy': { intensity: 1, jaw: 1, chin: 1, brow: 1, browDark: 0.6, smirk: 1, squint: 1, contour: 0.8 },
+  Gigachad: { intensity: 1.3, jaw: 1.1, chin: 1.2, brow: 1.15, browDark: 0.85, smirk: 1.1, squint: 1.1, contour: 1 },
 };
 
 // ---- landmark indices (MediaPipe Face Landmarker, 478 points). "R" = subject's right = image left.
 // Jaw outline from the ear down to the chin, per side.
 const JAW_R = [234, 93, 132, 58, 172, 136, 150, 149, 176, 148, 152];
 const JAW_L = [454, 323, 361, 288, 397, 365, 379, 378, 400, 377, 152];
-const CORNER_K = 5;      // index in JAW_* of the jaw-angle landmark (136 / 365)
-const CHINC_K = 8;       // index of the chin-corner landmark (176 / 400)
+
+// Target outline measured from the real lens (averaged over both sides).
+// [half-width as a multiple of the face's half-width at the ear, vertical position]
+// Vertical position: {f} = fraction of the way from ear level to the original chin,
+//                    {e} = below the original chin, in units of the chin drop E.
+const E_FULL = 0.37;
+const TARGET = [
+  [1.0, { f: 0 }],
+  [1.01, { f: 0.16 }],
+  [1.03, { f: 0.5 }],
+  [1.06, { f: 0.8 }],
+  [1.09, { e: -0.19 }],   // jaw corner (the widest point), a little above where the old chin was
+  [1.0, { e: 0.22 }],
+  [0.84, { e: 0.50 }],
+  [0.60, { e: 0.76 }],
+  [0.34, { e: 0.94 }],
+  [0.0, { e: 1 }],        // new chin bottom
+];
 
 const PINNED = [
   // upper face oval + forehead
-  10, 297, 389, 67, 162, 151,
+  10, 297, 389, 67, 162, 151, 109, 338,
   // nose
-  168, 4, 2, 98, 327, 48, 278,
-  // eyes (lids handled separately)
+  168, 6, 4, 1, 2, 98, 327, 48, 278,
+  // eye corners (lids handled separately)
   33, 133, 263, 362,
-  // lips
-  0, 13, 14, 17, 84, 314, 78, 308,
-  // cheeks
-  50, 280, 117, 346, 205, 425,
 ];
 
 // Brows, ordered inner -> outer, upper and lower edge.
@@ -58,26 +73,46 @@ const BROW = {
   R: { up: [107, 66, 105, 63, 70], lo: [55, 65, 52, 53, 46] },
   L: { up: [336, 296, 334, 293, 300], lo: [285, 295, 282, 283, 276] },
 };
-const ARCH = [0.45, 0.78, 1.0, 0.92, 0.65];   // how much each brow point lifts (inner -> outer)
-const UPPER_LID = { R: [159, 157, 161], L: [386, 384, 388] };
+// Measured brow movement (inner -> outer), scaled up a little: inner ends drop, outer ends lift.
+const BROW_UP_DV = [0.032, -0.010, -0.052, -0.070, -0.066];
+const BROW_LO_DV = [0.030, -0.006, -0.046, -0.060, -0.058];
+const BROW_OUT_DU = [0, 0, 0.006, 0.014, 0.022];
+const UPPER_LID = { R: [159, 158, 160], L: [386, 385, 387] };
 const LOWER_LID = { R: [145], L: [374] };
-// Mouth: corner, then upper/lower lip points near the corner, then the cheek above it.
 const MOUTH = {
-  R: { corner: 61, near: [40, 91], cheek: [207] },
-  L: { corner: 291, near: [270, 321], cheek: [427] },
+  R: { corner: 61, inner: 78, near: [40, 91] },
+  L: { corner: 291, inner: 308, near: [270, 321] },
 };
-const CHIN_LINE = [18, 200, 199, 175];            // centre line from below the lip to the chin
-const CHIN_SIDE = { R: [83, 201, 208, 171], L: [313, 421, 428, 396] };
+const LIP_MID = [0, 13, 14, 17, 37, 267, 84, 314];
+const CHEEK = { R: [50, 205, 123, 117, 101], L: [280, 425, 352, 346, 330] };
+const CHEEK_OUT = [0.0, 0.01, 0.0, 0.0, 0.0];
 
 const smooth01 = (x) => { const t = Math.min(1, Math.max(0, x)); return t * t * (3 - 2 * t); };
 const lerp = (a, b, t) => a + (b - a) * t;
+
+/** Point at normalised arc length t along a polyline. */
+function along(poly, cum, t) {
+  const L = cum[cum.length - 1] * t;
+  for (let i = 1; i < poly.length; i++) {
+    if (L <= cum[i] || i === poly.length - 1) {
+      const f = (L - cum[i - 1]) / Math.max(1e-9, cum[i] - cum[i - 1]);
+      return [lerp(poly[i - 1][0], poly[i][0], f), lerp(poly[i - 1][1], poly[i][1], f)];
+    }
+  }
+  return poly[poly.length - 1];
+}
+function cumLen(poly) {
+  const c = [0];
+  for (let i = 1; i < poly.length; i++) c.push(c[i - 1] + Math.hypot(poly[i][0] - poly[i - 1][0], poly[i][1] - poly[i - 1][1]));
+  return c;
+}
 
 /**
  * @param pts    478 landmarks in pixels [{x,y}]
  * @param p      params
  * @param mirror whether the output will be shown mirrored (so "side" refers to the screen)
  * @param cache  optional object kept per tracked face; lets an unchanged face shape reuse its grid
- * @returns {frame:{O,ex,ey,s,ext}, field: Float32Array(GRID*GRID*4) of (du, dv, shade, 0) in face units}
+ * @returns {frame:{O,ex,ey,s,ext}, field: Float32Array(GRID*GRID*4) of (du, dv, shade, brow) in face units}
  */
 export function buildFace(pts, p, mirror, cache) {
   const a = pts[33], b = pts[263];
@@ -94,131 +129,149 @@ export function buildFace(pts, p, mirror, cache) {
 
   const I = p.intensity;
   const J = I * p.jaw, C = I * p.chin, B = I * p.brow, M = I * p.smirk, Q = I * p.squint;
-  // Which subject side gets the raised brow. ex points from image-left to image-right.
-  // Screen-right == image-right unless mirrored. Subject's left (L landmarks) is image-right.
-  const screenRight = p.side >= 0;
-  const up = (screenRight !== !!mirror) ? 'L' : 'R';
-  const down = up === 'L' ? 'R' : 'L';
+  // Smirk side. Screen-right == image-right unless mirrored; subject's left (L) is image-right.
+  const smirkSide = (p.side >= 0) !== !!mirror ? 'L' : 'R';
 
   const ctrl = [];           // [u, v, du, dv] in face units
-  const add = (i, du, dv) => { const [u, v] = uv(i); ctrl.push([u, v, du, dv]); };
   const seen = new Set();
-  const addOnce = (i, du, dv) => { if (seen.has(i)) return; seen.add(i); add(i, du, dv); };
+  const add = (i, du, dv) => { if (seen.has(i)) return; seen.add(i); const [u, v] = uv(i); ctrl.push([u, v, du, dv]); };
 
-  // ---------------- jaw + chin ----------------
-  const vMouth = uv(13)[1], vLip = uv(17)[1];
+  // ---------------- jaw + chin: map the outline onto the measured box shape ----------------
+  const mid = (uv(168)[0] + uv(2)[0] + uv(0)[0]) / 3;           // the face's own centre line
   const vChin = uv(152)[1];
-  const E = 0.36 * C;                                          // how much longer the chin gets
-  const jawTargets = {};                                       // landmark -> [u', v'] (for contour)
+  const jawFinal = {};                                           // landmark -> final [u, v]
+  const sideDisp = {};
   for (const [side, list] of [['R', JAW_R], ['L', JAW_L]]) {
+    const sg = side === 'R' ? -1 : 1;
     const P = list.map(uv);
-    const sg = Math.sign(P[0][0]) || (side === 'R' ? -1 : 1);
-    const wEar = Math.abs(P[0][0]);
-    // key points of the box-shaped target outline
-    const corner = [sg * lerp(Math.abs(P[CORNER_K][0]), 0.95 * wEar, Math.min(1.3, J)),
-      P[CORNER_K][1] + 0.5 * E + 0.05 * J];
-    const chinC = [sg * lerp(Math.abs(P[CHINC_K][0]), 0.5 * wEar, Math.min(1.2, 0.5 * J + 0.5 * C)),
-      lerp(P[CHINC_K][1], vChin + E - 0.04, Math.min(1.2, C))];
-    const chinBottom = [P[10][0], vChin + E];
-    const keys = [[0, P[0]], [CORNER_K, corner], [CHINC_K, chinC], [10, chinBottom]];
-    const straight = 0.75 * Math.min(1, Math.max(J, C));
-    for (let k = 1; k < 11; k++) {
-      // find the segment this landmark sits in
-      let seg = 0;
-      while (seg < keys.length - 2 && k > keys[seg + 1][0]) seg++;
-      const [k0, T0] = keys[seg], [k1, T1] = keys[seg + 1];
-      // arc fraction along the original contour within the segment
-      let total = 0, upto = 0;
-      for (let m = k0; m < k1; m++) {
-        const d = Math.hypot(P[m + 1][0] - P[m][0], P[m + 1][1] - P[m][1]);
-        total += d; if (m < k) upto += d;
-      }
-      const f = total > 0 ? upto / total : 0;
-      const d0 = [T0[0] - P[k0][0], T0[1] - P[k0][1]], d1 = [T1[0] - P[k1][0], T1[1] - P[k1][1]];
-      const follow = [P[k][0] + lerp(d0[0], d1[0], f), P[k][1] + lerp(d0[1], d1[1], f)];
-      const line = [lerp(T0[0], T1[0], f), lerp(T0[1], T1[1], f)];
-      const tgt = [lerp(follow[0], line[0], straight), lerp(follow[1], line[1], straight)];
-      jawTargets[list[k]] = tgt;
-      addOnce(list[k], tgt[0] - P[k][0], tgt[1] - P[k][1]);
+    const hwEar = Math.max(0.3, sg * (P[0][0] - mid));
+    const vEar = P[0][1];
+    // target polyline in (u, v)
+    const T = TARGET.map(([w, pos]) => [mid + sg * w * hwEar,
+      pos.f !== undefined ? lerp(vEar, vChin, pos.f) : vChin + pos.e * E_FULL]);
+    const tc = cumLen(T);
+    const pc = cumLen(P);
+    const disp = [];
+    for (let k = 0; k < list.length; k++) {
+      const t = along(T, tc, pc[k] / pc[pc.length - 1]);
+      // width follows "jaw", length follows "chin"
+      const du = (t[0] - P[k][0]) * J, dv = (t[1] - P[k][1]) * C;
+      disp.push([du, dv]);
+      jawFinal[list[k]] = [P[k][0] + du, P[k][1] + dv];
+      if (k < list.length - 1) add(list[k], du, dv);
     }
-    addOnce(list[0], 0, 0);
+    sideDisp[side] = disp;
 
-    // Neck / outside-of-jaw points: follow the jaw outward so the new jaw has room.
-    for (let k = 2; k < 10; k += 2) {
+    // Points just outside the jaw follow it, so the neck thickens with the jaw.
+    for (const k of [2, 4, 6, 8]) {
       const q = P[k];
-      const nx = q[0], ny = q[1] - 0.45;
-      const nl = Math.hypot(nx, ny) || 1;
-      const off = 0.22;
-      const tgt = jawTargets[list[k]];
-      const d = [tgt[0] - q[0], tgt[1] - q[1]];
-      ctrl.push([q[0] + (nx / nl) * off, q[1] + (ny / nl) * off, d[0] * 0.85, d[1] * 0.85]);
+      let nx = q[0] - mid, ny = q[1] - 0.45;
+      const nl = Math.hypot(nx, ny) || 1; nx /= nl; ny /= nl;
+      ctrl.push([q[0] + nx * 0.22, q[1] + ny * 0.22, disp[k][0] * 0.9, disp[k][1] * 0.9]);
     }
+    // Neck below the new chin: wider and pushed down.
+    ctrl.push([mid + sg * 0.55 * hwEar, vChin + 0.45, sg * 0.2 * hwEar * J, 0.75 * E_FULL * C]);
 
-    // Lower-face interior on this side: drop + widen in proportion to the outline.
-    CHIN_SIDE[side].forEach((i, n) => {
+    // Cheeks widen with the jaw.
+    CHEEK[side].forEach((i, n) => add(i, sg * CHEEK_OUT[n] * J, 0));
+  }
+  // chin centre: average of both sides
+  {
+    const dR = sideDisp.R[10], dL = sideDisp.L[10];
+    const du = (dR[0] + dL[0]) / 2, dv = (dR[1] + dL[1]) / 2;
+    add(152, du, dv);
+    jawFinal[152] = [uv(152)[0] + du, uv(152)[1] + dv];
+    // the chin's front: stretch the area between the lower lip and the chin
+    const vLip = uv(17)[1];
+    for (const i of [18, 200, 199, 175]) {
       const [u, v] = uv(i);
       const t = smooth01((v - vLip) / Math.max(0.05, vChin - vLip));
-      const wide = (n + 1) / 4;
-      addOnce(i, u * 0.25 * J * wide, E * (0.35 + 0.55 * t));
+      add(i, (mid - u) * 0.3 * t, dv * (0.15 + 0.8 * t));
+    }
+  }
+
+  // ---------------- brows: hard arch, inner ends down, outer ends up ----------------
+  const browLines = [];
+  for (const sd of ['R', 'L']) {
+    const sg = sd === 'R' ? -1 : 1;
+    const extra = sd === smirkSide ? 0.25 : 0;      // a touch higher on the smirk side
+    const line = [];
+    BROW[sd].up.forEach((i, k) => {
+      const dv = BROW_UP_DV[k] * B * (1 + (BROW_UP_DV[k] < 0 ? extra : 0));
+      add(i, sg * BROW_OUT_DU[k] * B, dv);
     });
-  }
-  // chin centre line: stretches below the lips
-  for (const i of CHIN_LINE) {
-    const v = uv(i)[1];
-    addOnce(i, 0, E * smooth01((v - vLip) / Math.max(0.05, vChin - vLip)) * 0.95);
+    BROW[sd].lo.forEach((i, k) => {
+      const dv = BROW_LO_DV[k] * B * (1 + (BROW_LO_DV[k] < 0 ? extra : 0));
+      add(i, sg * BROW_OUT_DU[k] * B, dv);
+      // final centre of the brow at this station, for darkening
+      const up = uv(BROW[sd].up[k]), lo = uv(i);
+      const dvu = BROW_UP_DV[k] * B * (1 + (BROW_UP_DV[k] < 0 ? extra : 0));
+      line.push([(up[0] + lo[0]) / 2 + sg * BROW_OUT_DU[k] * B, (up[1] + dvu + lo[1] + dv) / 2,
+        Math.max(0.02, (lo[1] - up[1]) * 0.5)]);
+    });
+    browLines.push(line);
   }
 
-  // ---------------- brows ----------------
-  BROW[up].up.forEach((i, k) => addOnce(i, 0, -0.13 * B * ARCH[k]));
-  BROW[up].lo.forEach((i, k) => addOnce(i, 0, -0.12 * B * ARCH[k]));
-  const inward = (i) => -Math.sign(uv(i)[0]);
-  BROW[down].up.forEach((i, k) => addOnce(i, inward(i) * 0.025 * B * (1 - k / 5), 0.035 * B * (1 - 0.3 * k / 4)));
-  BROW[down].lo.forEach((i, k) => addOnce(i, inward(i) * 0.025 * B * (1 - k / 5), 0.03 * B * (1 - 0.3 * k / 4)));
-  // eye lids: raised-brow eye opens a touch, the other narrows; both lower lids lift (squint)
-  UPPER_LID[up].forEach((i) => addOnce(i, 0, -0.018 * B));
-  UPPER_LID[down].forEach((i) => addOnce(i, 0, 0.012 * B + 0.012 * Q));
-  for (const sd of ['R', 'L']) LOWER_LID[sd].forEach((i) => addOnce(i, 0, -0.022 * Q));
+  // ---------------- eyes: hooded upper lids, slightly raised lower lids ----------------
+  for (const sd of ['R', 'L']) {
+    UPPER_LID[sd].forEach((i) => add(i, 0, 0.034 * Q));
+    LOWER_LID[sd].forEach((i) => add(i, 0, -0.012 * Q));
+  }
 
-  // ---------------- smirk ----------------
-  const mu = MOUTH[up];
-  const cs = Math.sign(uv(mu.corner)[0]);
-  addOnce(mu.corner, cs * 0.035 * M, -0.065 * M);
-  mu.near.forEach((i) => addOnce(i, cs * 0.015 * M, -0.03 * M));
-  mu.cheek.forEach((i) => addOnce(i, cs * 0.01 * M, -0.03 * M));
-  const md = MOUTH[down];
-  addOnce(md.corner, 0, 0.005 * M);
-  md.near.forEach((i) => addOnce(i, 0, 0));
+  // ---------------- mouth: wider, one corner pulled up ----------------
+  for (const sd of ['R', 'L']) {
+    const m = MOUTH[sd];
+    const sg = sd === 'R' ? -1 : 1;
+    const smirk = sd === smirkSide;
+    const du = sg * (0.08 + (smirk ? 0.035 : 0)) * M;
+    const dv = (smirk ? -0.11 : 0.0) * M;
+    add(m.corner, du, dv);
+    add(m.inner, du * 0.8, dv * 0.8);
+    m.near.forEach((i) => add(i, du * 0.5, dv * 0.62));
+  }
+  // the lip line curves up towards the smirk corner
+  const smirkLip = smirkSide === 'L' ? [267, 314] : [37, 84];
+  for (const i of smirkLip) add(i, 0, -0.025 * M);
+  for (const i of LIP_MID) add(i, 0, 0);
 
   // ---------------- pinned points ----------------
-  for (const i of PINNED) addOnce(i, 0, 0);
+  for (const i of PINNED) add(i, 0, 0);
 
   // ---------------- anchors: an ellipse around the head that never moves ----------------
   const { cy, rx, ry } = ANCHOR;
-  const NA = 16;
-  for (let k = 0; k < NA; k++) {
-    const t = (k / NA) * Math.PI * 2;
+  for (let k = 0; k < 16; k++) {
+    const t = (k / 16) * Math.PI * 2;
     ctrl.push([Math.cos(t) * rx, cy + Math.sin(t) * ry, 0, 0]);
   }
 
   // ---------------- contour: the new jaw line, in face units ----------------
   const jawLine = [];
-  for (const k of [3, 4, 5, 6, 7, 8, 9]) jawLine.push(jawTargets[JAW_R[k]]);
-  jawLine.push([uv(152)[0], vChin + E]);
-  for (const k of [9, 8, 7, 6, 5, 4, 3]) jawLine.push(jawTargets[JAW_L[k]]);
+  for (const k of [3, 4, 5, 6, 7, 8, 9]) jawLine.push(jawFinal[JAW_R[k]]);
+  jawLine.push(jawFinal[152]);
+  for (const k of [9, 8, 7, 6, 5, 4, 3]) jawLine.push(jawFinal[JAW_L[k]]);
+  // hollows under the cheekbones, between the cheekbone and the new jaw corner
+  const hollows = ['R', 'L'].map((sd) => {
+    const sg = sd === 'R' ? -1 : 1;
+    const corner = jawFinal[(sd === 'R' ? JAW_R : JAW_L)[4]];
+    const cheek = uv(sd === 'R' ? 50 : 280);
+    return [lerp(cheek[0], corner[0], 0.4) - sg * 0.04, lerp(cheek[1], corner[1], 0.42), sg];
+  });
   const shadeAmt = p.contour * Math.min(1.4, I);
+  const browAmt = p.browDark * Math.min(1.4, I);
 
   // The grid lives in the face's own frame, so it only needs recomputing when the face's *shape*
   // (expression, head turn) or the settings change, not when the head merely moves or tilts.
   const frame = { O, ex, ey, s, ext: EXT };
   let field = null;
-  if (cache && cache.field && cache.shadeAmt === shadeAmt && (sameCtrl(cache.ctrl, ctrl) || cache.fresh)) {
+  if (cache && cache.field && cache.shadeAmt === shadeAmt && cache.browAmt === browAmt &&
+      (sameCtrl(cache.ctrl, ctrl) || cache.fresh)) {
     // unchanged shape, or we recomputed on the previous frame: reuse (halves the cost while moving)
     field = cache.field;
     cache.fresh = false;
   } else {
-    field = computeField(ctrl, jawLine, shadeAmt);
+    field = computeField(ctrl, jawLine, shadeAmt, browLines, browAmt, hollows);
     if (!field) return null;
-    if (cache) { cache.field = field; cache.ctrl = ctrl; cache.shadeAmt = shadeAmt; cache.fresh = true; }
+    if (cache) Object.assign(cache, { field, ctrl, shadeAmt, browAmt, fresh: true });
   }
   return { frame, field };
 }
@@ -237,7 +290,7 @@ function sameCtrl(a, b) {
   return true;
 }
 
-function computeField(ctrl, jawLine, shadeAmt) {
+function computeField(ctrl, jawLine, shadeAmt, browLines, browAmt, hollows) {
   // Fit the inverse thin-plate spline: data sites are the *targets*, values are (source - target).
   const sites = [], vals = [], keys = new Set();
   for (const [u, v, du, dv] of ctrl) {
@@ -265,7 +318,17 @@ function computeField(ctrl, jawLine, shadeAmt) {
       const d = evalTPS(tps, u, v);
       field[o] = d[0] * win;
       field[o + 1] = d[1] * win;
-      if (shadeAmt > 0 && v > 0.3) field[o + 2] = jawShade(jawLine, u, v) * shadeAmt;
+      if (shadeAmt > 0 && v > 0.3) {
+        let h = 0;
+        for (const [hu, hv, sg] of hollows) {
+          // a soft diagonal ellipse, running down and in towards the mouth
+          const du = (u - hu) * sg, dv = v - hv;
+          const a = (du * 0.8 - dv * 0.6) / 0.09, b = (du * 0.6 + dv * 0.8) / 0.2;
+          h = Math.max(h, 0.42 * Math.exp(-(a * a + b * b)));
+        }
+        field[o + 2] = Math.min(1, jawShade(jawLine, u, v) + h) * shadeAmt;
+      }
+      if (browAmt > 0 && v < 0.05 && v > -0.6) field[o + 3] = browShade(browLines, u, v) * browAmt;
     }
   }
   return field;
@@ -295,11 +358,30 @@ function jawShade(line, u, v) {
   }
   const sideFade = Math.sin(Math.PI * Math.min(1, Math.max(0, along))) ** 0.6; // fade near the ends
   if (below) {
-    const w = 0.16;
-    return 0.55 * sideFade * Math.exp(-((acc / w) ** 2)) + 0.25 * sideFade * Math.exp(-acc / 0.35);
+    // dark right under the edge, then a long soft fall-off down the neck
+    const edge = smooth01(acc / 0.025);
+    return sideFade * edge * (0.6 * Math.exp(-((acc / 0.14) ** 2)) + 0.3 * Math.exp(-acc / 0.4));
   }
   // a thin, faint shadow just inside the jaw edge, for definition
-  return 0.18 * sideFade * Math.exp(-((acc / 0.05) ** 2));
+  // a faint shadow just inside the edge, and nothing further in
+  return 0.12 * sideFade * Math.exp(-((acc / 0.04) ** 2));
+}
+
+// Darker, bolder brows: a soft band along each (moved) brow, tapering towards the outer end.
+function browShade(lines, u, v) {
+  let best = 0;
+  for (const line of lines) {
+    for (let k = 0; k < line.length - 1; k++) {
+      const [ax, ay, aw] = line[k], [bx, by, bw] = line[k + 1];
+      const vx = bx - ax, vy = by - ay;
+      const t = Math.min(1, Math.max(0, ((u - ax) * vx + (v - ay) * vy) / (vx * vx + vy * vy || 1e-6)));
+      const d = Math.hypot(u - (ax + vx * t), v - (ay + vy * t));
+      const w = lerp(aw, bw, t) * 1.25;
+      const taper = 1 - 0.45 * ((k + t) / (line.length - 1));
+      best = Math.max(best, taper * Math.exp(-((d / w) ** 2)));
+    }
+  }
+  return best;
 }
 
 // ---------------- thin-plate spline ----------------
