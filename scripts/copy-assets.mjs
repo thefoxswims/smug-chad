@@ -1,11 +1,16 @@
-// Copies the face-tracking runtime + model out of node_modules into public/,
-// so the app serves everything itself and never fetches from a CDN.
-import { cpSync, readdirSync, mkdirSync } from 'node:fs';
-const src = 'node_modules/@mediapipe/face_mesh';
+// Copies the MediaPipe vision runtime (JS loader + WebAssembly) out of node_modules into
+// public/mediapipe so the app serves it itself. Nothing is ever fetched from a CDN.
+// The face model lives in public/models/face_landmarker.task (committed to the repo).
+import { copyFileSync, mkdirSync, existsSync } from 'node:fs';
+
+const src = 'node_modules/@mediapipe/tasks-vision/wasm';
 const dst = 'public/mediapipe';
 mkdirSync(dst, { recursive: true });
-for (const f of readdirSync(src)) {
-  if (/^(README\.md|index\.d\.ts|package\.json)$/.test(f)) continue;
-  cpSync(`${src}/${f}`, `${dst}/${f}`);
+for (const f of ['vision_wasm_internal.js', 'vision_wasm_internal.wasm']) {
+  copyFileSync(`${src}/${f}`, `${dst}/${f}`);
 }
-console.log('MediaPipe assets copied to', dst);
+if (!existsSync('public/models/face_landmarker.task')) {
+  console.error('Missing public/models/face_landmarker.task');
+  process.exit(1);
+}
+console.log('MediaPipe runtime copied to', dst);

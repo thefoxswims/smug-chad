@@ -1,23 +1,43 @@
 # Smug Chad
 
-A private, fully on-device PWA that applies the "smug chad" face warp live in the camera
-or to a photo from your phone. No servers, no accounts, no analytics.
+A private PWA that applies the Snapchat "Tough Guy" lens look — wide square jaw, long broad chin,
+one raised eyebrow and a smirk — live through the camera or to a photo from your phone.
+Everything runs on the device: no servers, no accounts, no analytics.
 
-## How privacy works
-- Face tracking (MediaPipe Face Mesh + its model) is bundled in `public/mediapipe` and runs in the browser.
-- Saved photos live in the browser's IndexedDB on the phone only.
-- Production builds ship a strict Content-Security-Policy: the page may only load files from its own origin.
-- After the first visit the service worker caches everything, so it works offline (try airplane mode).
+## How it works
 
-## Deploy (needs HTTPS for the camera)
-Upload the contents of `dist/` to any static host: Netlify Drop (drag the folder onto app.netlify.com/drop),
-GitHub Pages, Cloudflare Pages, etc. Open the URL in Chrome on Android, then menu -> "Install app" / "Add to Home screen".
+| File | What it does |
+| --- | --- |
+| `src/tracker.js` | MediaPipe Face Landmarker (478 points, up to 3 faces), with jitter smoothing for video |
+| `src/warp.js` | Builds the effect: moves ~110 control points (jaw outline, chin, brows, lids, mouth corner), pins the eyes/nose/lips/forehead, fits a thin-plate spline to the *inverse* mapping and samples it on a 48×48 grid in the face's own coordinate frame, plus a contour-shadow channel under the new jaw line |
+| `src/renderer.js` | WebGL2: for every output pixel, reads the image at the displaced position (backward warp, so no holes or tearing) and applies the shadow |
+| `src/main.js` | Camera / photo / gallery UI, settings sliders and presets |
+
+Because the warp grid is in face coordinates it only has to be recomputed when the face *shape*
+changes (expression, head turn), not when the head moves, which keeps the live camera smooth.
+
+## Privacy
+
+- The face model (`public/models/face_landmarker.task`) and the MediaPipe runtime (copied from
+  `node_modules` into `public/mediapipe` at build time) are served by the app itself.
+- Production builds ship a strict Content-Security-Policy: the page can only load files from its
+  own origin and cannot connect anywhere else.
+- Saved photos live in the browser's IndexedDB on the phone.
+- After the first visit the service worker caches the app and the model, so it works offline.
 
 ## Develop
-    npm install
-    npm run build      # copies the model files and builds to dist/
-    npm run preview    # serve dist/ locally (localhost counts as secure for the camera)
 
-## Tuning the look
-`src/handles.js` holds the effect: `B` (overall lower-face strength), per-feature displacements and Gaussian radii.
-The in-app sliders scale these live.
+    npm install
+    npm run dev        # http://localhost:5173 (localhost counts as secure for the camera)
+    npm run build      # builds to dist/
+    npm run preview
+
+## Deploy
+
+The camera needs HTTPS. Upload `dist/` to any static host (GitHub Pages, Netlify, Cloudflare Pages…),
+open it in your phone's browser and choose "Add to Home Screen" / "Install app".
+
+## Tuning
+
+Slider ranges are in `src/main.js`; presets and defaults are at the top of `src/warp.js`.
+The shape itself (how wide the jaw goes, how far the chin drops, brow arch) is in `buildFace()`.
