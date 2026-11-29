@@ -20,8 +20,10 @@ uniform vec4 uE[${MAX_FACES}];         // skin-smoothing ellipse
 const float RR[${K}] = float[${K}](${RADII.map(f).join(',')});
 out vec2 vTex;
 out float vMask;
+out vec2 vOut;
 void main() {
   vec2 p = aUV * uSize;
+  vOut = p;
   vec2 d = vec2(0.0);
   for (int fi = 0; fi < ${MAX_FACES}; fi++) {
     if (fi >= uFaces) break;
@@ -45,6 +47,7 @@ void main() {
     // 3) Narrower mouth: squeeze horizontally about the (stretched) mouth centre.
     float gm = exp(-(pow((u - P.z) / 0.50, 2.0) + pow((v - P.w) / 0.20, 2.0)) * 0.5);
     du -= (u - P.z) * P.y * gm;
+    dv -= (v - P.w) * V.w * gm;     // fuller, pouty lips (sample a smaller range = magnify)
 
     d += (du * ex + dv * ey) * s;
 
@@ -76,12 +79,18 @@ void main() {
 
 const FRAG = `#version 300 es
 precision highp float;
+precision highp int;
 in vec2 vTex;
 in float vMask;
+in vec2 vOut;
 uniform sampler2D uTex;
 uniform vec2 uTexel;
 uniform float uSmooth;
+uniform int uFaces;
+uniform vec4 uBr[${8 * MAX_FACES}];
+uniform float uBrW[${MAX_FACES}];
 out vec4 outColor;
+const float RJ[5] = float[5](1.0, 1.0, 0.92, 0.78, 0.5);
 void main() {
   vec3 c = texture(uTex, vTex).rgb;
   float amt = vMask * uSmooth;
@@ -99,6 +108,23 @@ void main() {
     }
     c = mix(c, acc / wsum, clamp(amt, 0.0, 1.0));
   }
+  // Painted brows (capsule segments, thick at the inner end, tapering outwards).
+  float brow = 0.0;
+  for (int f = 0; f < ${MAX_FACES}; f++) {
+    if (f >= uFaces) break;
+    float th = uBrW[f];
+    if (th <= 0.0) continue;
+    for (int i = 0; i < 8; i++) {
+      vec4 sg = uBr[f * 8 + i];
+      int j = i % 4;
+      vec2 pa = vOut - sg.xy, ba = sg.zw - sg.xy;
+      float h = clamp(dot(pa, ba) / max(dot(ba, ba), 1e-4), 0.0, 1.0);
+      float dist = length(pa - ba * h);
+      float r = th * mix(RJ[j], RJ[j + 1], h);
+      brow = max(brow, 1.0 - smoothstep(r * 0.55, r, dist));
+    }
+  }
+  c = mix(c, c * 0.16 + vec3(0.032, 0.022, 0.016), brow * 0.92);
   outColor = vec4(c, 1.0);
 }`;
 
@@ -161,13 +187,15 @@ export class Renderer {
     const u = (name) => gl.getUniformLocation(prog, name);
     this.u = {
       size: u('uSize'), faces: u('uFaces'), mirror: u('uMirror'), A: u('uA[0]'), F: u('uF[0]'),
-      V: u('uV[0]'), P: u('uP[0]'), E: u('uE[0]'), tex: u('uTex'), texel: u('uTexel'), smooth: u('uSmooth'),
+      V: u('uV[0]'), P: u('uP[0]'), E: u('uE[0]'), Br: u('uBr[0]'), BrW: u('uBrW[0]'), tex: u('uTex'), texel: u('uTexel'), smooth: u('uSmooth'),
     };
     this.bufA = new Float32Array(K * MAX_FACES * 4);
     this.bufF = new Float32Array(MAX_FACES * 4);
     this.bufV = new Float32Array(MAX_FACES * 4);
     this.bufP = new Float32Array(MAX_FACES * 4);
     this.bufE = new Float32Array(MAX_FACES * 4);
+    this.bufBr = new Float32Array(MAX_FACES * 8 * 4);
+    this.bufBrW = new Float32Array(MAX_FACES);
   }
 
   /**
@@ -187,13 +215,15 @@ export class Renderer {
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, source);
 
     const nf = Math.min(faces.length, MAX_FACES);
-    this.bufA.fill(0); this.bufF.fill(1); this.bufV.fill(0); this.bufP.fill(0); this.bufE.fill(1);
+    this.bufA.fill(0); this.bufF.fill(1); this.bufV.fill(0); this.bufP.fill(0); this.bufE.fill(1); this.bufBr.fill(0); this.bufBrW.fill(0);
     for (let i = 0; i < nf; i++) {
       this.bufA.set(faces[i].handles, i * K * 4);
       this.bufF.set(faces[i].frame, i * 4);
       this.bufV.set(faces[i].vparams, i * 4);
       this.bufP.set(faces[i].pparams, i * 4);
       this.bufE.set(faces[i].ellipse, i * 4);
+      this.bufBr.set(faces[i].brow, i * 32);
+      this.bufBrW[i] = faces[i].browW;
     }
     gl.uniform2f(u.size, W, H);
     gl.uniform1i(u.faces, nf);
@@ -203,6 +233,8 @@ export class Renderer {
     gl.uniform4fv(u.V, this.bufV);
     gl.uniform4fv(u.P, this.bufP);
     gl.uniform4fv(u.E, this.bufE);
+    gl.uniform4fv(u.Br, this.bufBr);
+    gl.uniform1fv(u.BrW, this.bufBrW);
     gl.uniform1i(u.tex, 0);
     gl.uniform2f(u.texel, 1 / W, 1 / H);
     gl.uniform1f(u.smooth, opts.smooth ?? 0);

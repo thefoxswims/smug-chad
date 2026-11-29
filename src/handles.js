@@ -29,6 +29,7 @@ export const DEFAULT_PARAMS = {
   chin: 1.0,
   eyes: 1.0,
   smirk: 1.0,
+  brows: 1.0,
   asym: 0.8,
   smooth: 0.5,
 };
@@ -86,7 +87,8 @@ export function computeFace(lm, W, H, p, mirror) {
   const vChin = toUV(P(LM.chin))[1];
   const E = 0.38 * Gc;            // how far the chin is pushed down (units of s)
   const jaw = 0.40 * Gj;          // jaw widening
-  const narrow = 0.24 * Gs;       // mouth narrowing
+  const narrow = 0.42 * Gs;       // mouth narrowing (small, pursed mouth)
+  const full = 0.35 * Gs;         // lips made fuller / pouty
 
   // Where the mouth ends up once the lower face has been stretched (must mirror the shader).
   const stretch = (v) => E * smoothstep(vNose, vChin + E, v);
@@ -101,10 +103,10 @@ export function computeFace(lm, W, H, p, mirror) {
   };
 
   // Squint: upper lids down, lower lids up.
-  set(0, P(LM.upperLidL), 0, 0.075 * Ge);
-  set(1, P(LM.upperLidR), 0, 0.075 * Ge);
-  set(2, P(LM.lowerLidL), 0, -0.030 * Ge);
-  set(3, P(LM.lowerLidR), 0, -0.030 * Ge);
+  set(0, P(LM.upperLidL), 0, 0.10 * Ge);
+  set(1, P(LM.upperLidR), 0, 0.10 * Ge);
+  set(2, P(LM.lowerLidL), 0, -0.040 * Ge);
+  set(3, P(LM.lowerLidR), 0, -0.040 * Ge);
 
   // Heavy, angled brows; asymmetry arches one and drops the other.
   const liftL = -0.08 * A * Ge, liftR = 0.05 * A * Ge;
@@ -121,13 +123,36 @@ export function computeFace(lm, W, H, p, mirror) {
   // Eyes get a little smaller overall (scale about each eye centre; strength in .z).
   const eyeL = [(P(LM.eyeOuterL)[0] + P(LM.eyeInnerL)[0]) / 2, (P(LM.eyeOuterL)[1] + P(LM.eyeInnerL)[1]) / 2];
   const eyeR = [(P(LM.eyeOuterR)[0] + P(LM.eyeInnerR)[0]) / 2, (P(LM.eyeOuterR)[1] + P(LM.eyeInnerR)[1]) / 2];
-  h.set([eyeL[0], eyeL[1], 0.28 * Ge, 0], 10 * 4);
-  h.set([eyeR[0], eyeR[1], 0.28 * Ge, 0], 11 * 4);
+  h.set([eyeL[0], eyeL[1], 0.34 * Ge, 0], 10 * 4);
+  h.set([eyeR[0], eyeR[1], 0.34 * Ge, 0], 11 * 4);
+
+  // ---- painted brows: thick, dark, sharply arched, hugging the eyes (drawn by the shader) ----
+  // Placed from the eye geometry (not the natural brows) so they sit close above the squinted lids.
+  const brow = new Float32Array(8 * 4);
+  const buildBrow = (innerI, outerI, lidI, lift, off) => {
+    const a = toUV(P(innerI)), b = toUV(P(outerI)), t = toUV(P(lidI));
+    const vLid = t[1] + 0.10 * Ge;                 // upper lid after the squint
+    const ext = Math.sign(b[0] - a[0]);            // direction inner -> outer along u
+    const along = (f) => a[0] + (b[0] - a[0]) * f;
+    const pts = [
+      [a[0] - ext * 0.03, vLid - 0.060],
+      [along(0.25), vLid - 0.095],
+      [along(0.52), vLid - 0.150],
+      [along(0.80), vLid - 0.190],
+      [b[0] + ext * 0.05, vLid - 0.110],
+    ].map(([u, v]) => fromUV(u, v + lift));
+    for (let j = 0; j < 4; j++) brow.set([pts[j][0], pts[j][1], pts[j + 1][0], pts[j + 1][1]], off + j * 4);
+  };
+  buildBrow(LM.eyeInnerL, LM.eyeOuterL, LM.upperLidL, liftL * 0.8, 0);
+  buildBrow(LM.eyeInnerR, LM.eyeOuterR, LM.upperLidR, liftR * 0.8, 16);
+  const browW = 0.072 * s * p.brows;
 
   return {
     handles: h,
+    brow,
+    browW,
     frame: [origin[0], origin[1], s, roll],
-    vparams: [vNose, vChin, E, 0],
+    vparams: [vNose, vChin, E, full],
     pparams: [jaw, narrow, mouthOut[0], mouthOut[1]],
     // skin-smoothing ellipse (centre of the face, in source pixels)
     ellipse: [origin[0] + ey[0] * 0.45 * s, origin[1] + ey[1] * 0.45 * s, 0.80 * s, 1.05 * s],

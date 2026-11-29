@@ -174,7 +174,8 @@ const SLIDERS = [
   ['jaw', 'Jaw width', 0, 2],
   ['chin', 'Chin length', 0, 2],
   ['eyes', 'Squint & brows', 0, 2],
-  ['smirk', 'Smirk', 0, 2],
+  ['smirk', 'Pursed lips', 0, 2],
+  ['brows', 'Bold brows', 0, 1.5],
   ['asym', 'Brow asymmetry', -1, 1],
   ['smooth', 'Skin smoothing', 0, 1],
 ];
